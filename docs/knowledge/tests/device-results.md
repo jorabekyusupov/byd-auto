@@ -1,0 +1,65 @@
+---
+type: "Test Record"
+title: "Avvalgi qurilma sinovlari jurnali"
+description: "Natija, shart va aniqlanmagan qismlarni qurilma sinovlari bo‘yicha saqlaydi."
+tags: ["device-test","evidence","regression","song-plus-ev"]
+status: "stable"
+generated: { by: "codex/documentation", at: "2026-11-28T17:32:26+05:00" }
+sources:
+  - id: a
+    resource: "/references/chat-a.md"
+    title: "BYD Song Plus ulanishini tekshirish"
+  - id: b
+    resource: "/references/chat-b.md"
+    title: "DiAuto loyihasini to‘liq o‘rganish"
+  - id: c
+    resource: "/references/chat-c.md"
+    title: "Loyiha chati, C-005–C-007 va C-012"
+  - id: lab
+    resource: "/references/device-evidence.md"
+    title: "Qurilma diagnostikasi va tanlangan jurnal dalillari"
+  - id: space
+    resource: "https://chatgpt.com/space/page_5ab53b68458481918d01bd4158f8e901"
+    title: "BYD Song Plus EV uchun o‘zbekcha ovozli boshqaruv"
+---
+
+# Ulanish va Launcher
+
+| Sinov | Tarixiy natija | Qolgan qism |
+| --- | --- | --- |
+| MacBook USB ADB, A-001–A-006 | **Ishlamadi.** Android debugging ko‘rsatildi, macOS USB inventari va adb devices bo‘sh qoldi. | Kabel, port, rollar yoki konfiguratsiya sabablaridan qaysi biri. |
+| Termux SSH, A-007–A-013 | **Ishladi.** Ikkalasi bir Wi‑Fi’da, OpenSSH javob berdi, sessiya ochildi. BYD USB hub va xotirani ko‘rdi. | Wi‑Fi tarmog‘i o‘zgarganda va uyqudan keyingi mavjudlik. |
+| MacBook Wi‑Fi ADB, A-017–A-024 | **Ishladi.** BYD ekranida ishonch berilgach `device`, APK o‘rnatish va log tekshirish ishladi. | Ruxsatni bekor qilish va qayta juftlash. |
+| Kinex 0.5.8, A-015–A-020 | **O‘rnatildi, Mizu ochilmadi.** Qayta o‘rnatish va ADB dan qayta ochish ham bir xil. ADB authorization prompt chiqmadi. | Batafsil Kinex startup logi. OEM NoSuchFieldError bilan bog‘liqlik noma’lum. |
+| Panoptes Home va Cockpit, A-022–A-024 | **Ishladi.** Launcher 0.1.43.12, asosiy APK 0.1.43.22. Template qo‘llandi, Home faol, jonli ma’lumot. | Restart va yordamchi APK bilan integratsiya. |
+| To‘liq ekran, A-025–A-026 | **Ishladi.** Launcher’da yuqori va pastki BYD panellari yashirildi. Panoptes asosiy ilovasida qaytdi. | Proyeksiya bilan almashish va OEM Home tiklanishi. |
+| Birinchi o‘chirib-yoqish, A-027 | **Qisman.** Cockpit qisqa ochildi. BYD Home uni bosib, bir daqiqa oldinda qoldi. | Foreground eng so‘nggi egasi. |
+| Kechiktirilgan startup, A-028 | **Oxirgi urinishda ishladi.** Quvvat hodisasi, 15 soniya, P va 0 km/soat. Cockpit taxminan 17 soniyada to‘liq chiqdi. | Ko‘p sikl, sovuq start, qisqa/chuqur uyqu. |
+
+[^a][^lab]
+
+# Proyeksiya, avtomobil ma’lumoti va ovoz
+
+| Sinov | Tarixiy natija | Qolgan qism |
+| --- | --- | --- |
+| Xiaomi 17 USB Android Auto, B-003 | **Ishladi.** DiAuto orqali markaziy ekran. | Launcher bilan almashish, media/audio va versiya qaydi. |
+| Xiaomi 17 simsiz Android Auto, B-003–B-013, C-006–C-007 | **Egasi ishlaganini tasdiqladi.** Ilk urinishda simsiz ulanish bo‘lmagan va qayta yoqilganda hotspot o‘chiq qolgan. Keyingi xabarlar «simsiz ham ishladi» va «barchasi ishlamoqda». | Muvaffaqiyatli Wi‑Fi rejimi va quvvat siklidan keyingi avtomatik ulanish uchun alohida qayd kerak. |
+| BYD’dagi Yandex ilovalari, C-012 | **Egasi tasdiqlagan.** Yandex Music ishlaydi, Yandex musiqa va xarita ilovalari o‘rnatilgan. | Launcher’dan ochish, yonma-yon xarita, media sessiyasi va audio fokus. |
+| SIM/Wi‑Fi, B-025–B-026 | **Wi‑Fi tasdiqlangan.** SIM LOADED/ABSENT, operator bo‘sh. | OEM SIM, modem va 24/7 Cloud aloqasi. |
+| SOC va masofa, A-023–A-026 | **Ishladi.** 97%, 465 va 464 km; Space misolida 463 km. | Ma’lumot yangilanish va eski qiymatni ko‘rsatish. |
+| Iqlim, B-056–B-059, B-077–B-078 | **Panoptes ishlaganini egasi aytgan.** Ayrim bevosita ADB yo‘llarida dump bo‘sh va AC_GET −1. | Aniq AC amali, SDK logi, harorat/fan/zonalar readback. |
+| Batareya SOH/kWh, B-062–B-069, B-077, A-023 | **Qisman.** Tizim power_supply bo‘sh, SOH konstanta bor, skript namunada ishlagan. Panoptes ekranida `Car 91% · estimate 95%`, ya’ni BYD SOH va Panoptes SOH ko‘ringan. | Shu qurilmadan nominal va taxminiy kWh qiymatlarini olish, sig‘im manbasi va skript chiqishi. |
+| DTC, B-038–B-046 | **Inventar topildi.** diagnosticsrv, autoservice, airconditioning va signature. Birinchi so‘rovda Failed transaction va dexdump xatolari. | ECU ro‘yxati, ruxsatli blok skani, tegishli DTC qiymati. |
+| Rul qisqa bosish, A-030 va B-044/B-046 | **Ishladi.** BTN_THUMB2/290 → OEM AUTO_MEDIA_VOICE, Android 304, XiaoDi oyna. | Uchinchi tomon APK va Android Auto marshruti. |
+| Mandarin uyg‘otish, A-030 | **Ishladi.** 你好小迪, iFlytek logi, oyna ochilgan, shu vaqtda rul hodisasi yo‘q. | O‘zbekcha push-to-talk/mustaqil wake word, mikrofon zonalari. |
+| Markaz va cluster, A-031–A-033 | **Markaziy sirt tasdiqlangan.** 1920 × 1080, Android ikkinchi displey bermagan, xizmat topilmagan. Egasi Concise’ni ko‘rgan. | Cluster/HUD metadata va custom proyeksiya uchun shu firmware’da dalil. |
+
+[^a][^b][^c][^lab][^space]
+
+[Birlamchi dalillar](../references/device-evidence.md) · [Mac prototipi natijalari](launcher-prototype.md) · [Keyingi qabul sinovlari](acceptance.md)
+
+[^a]: [BYD Song Plus ulanishini tekshirish](../references/chat-a.md)
+[^b]: [DiAuto loyihasini to‘liq o‘rganish](../references/chat-b.md)
+[^c]: [BYD Song Plus uchun dastur yaratish](../references/chat-c.md)
+[^lab]: [Qurilma diagnostikasi va tanlangan jurnal dalillari](../references/device-evidence.md)
+[^space]: [BYD Song Plus EV uchun o‘zbekcha ovozli boshqaruv](https://chatgpt.com/space/page_5ab53b68458481918d01bd4158f8e901)

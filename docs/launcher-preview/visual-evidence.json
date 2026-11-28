@@ -1,0 +1,287 @@
+{
+  "schemaVersion": "uizze.visual-evidence.v1",
+  "scope": "BYD Launcher HTML prototipi. Target 1672×941, primary viewport 1920×1080. Includes map, climate, battery and mileage demo data, Uzbek voice capture with local speech processing, and car analytics from a sample or local telemetry export. DeepSeek is mocked in browser verification.",
+  "platform": "web",
+  "sources": [
+    {
+      "path": "../../prototypes/launcher/index.html",
+      "sha256": "76de8becadeb856efa3f0fb954ccf86998ee28fbd55f00ed04bd0c0cb4a5e284"
+    },
+    {
+      "path": "../../prototypes/launcher/launcher.css",
+      "sha256": "d60d3d7bc72373d0708bc26cc09566b42aab06749890261d780d26773afdcd46"
+    },
+    {
+      "path": "../../prototypes/launcher/launcher.js",
+      "sha256": "b7941882cdacec6f22e4d670b4301b8769784c3b94766f6c6913e8ab8c65bac4"
+    },
+    {
+      "path": "../../prototypes/launcher/assets/atlas.jpg",
+      "sha256": "03ad9120c0bf2e3a5443793dfe5b0f6226be9a203a05273be23fc0e90174d049"
+    },
+    {
+      "path": "../../prototypes/launcher/assets/type.woff2",
+      "sha256": "153fc85b70298beeb1d61a5f723331649e7f23bb77302a66e61cb3e2fbdb5e79"
+    },
+    {
+      "path": "../../prototypes/launcher/assets/symbols.woff2",
+      "sha256": "989a8a74127ca1c48f9534145b6acdb0da2353e3e312b2fe73ea5e0f8eeddf57"
+    },
+    {
+      "path": "../../prototypes/launcher/server.mjs",
+      "sha256": "09e8db07ed1d619c848d54141ee7be48beb94a5a9c3af5fc431e52f91ccfad91"
+    },
+    {
+      "path": "../../prototypes/launcher/assistant.js",
+      "sha256": "c2c2090b2c33f0aaec6e4e57de3fef60e7ab62744f1113e8837fe9091c7f57d1"
+    },
+    {
+      "path": "../../prototypes/launcher/speech.mjs",
+      "sha256": "8beccfc43ee1b980a709dae18e7de84c07316c0b2d07b9c9ee6af9a4c8adc85e"
+    },
+    {
+      "path": "../../prototypes/launcher/telemetry.mjs",
+      "sha256": "616843fad6b19f52896fd9ed1a7267bc5fec04cb305c2582cc5cfdbfc5487acc"
+    },
+    {
+      "path": "../../prototypes/launcher/transcribe.py",
+      "sha256": "600865ca607a42680bfb625a308da85749e356d88119d187acfc8188b81318cc"
+    }
+  ],
+  "comparison": "target",
+  "target": {
+    "path": "target.png",
+    "kind": "image",
+    "sha256": "65d5d37c3f2010ef9ad9636b56b55cc9841471de8d61e28c4f7b3b825a58989e"
+  },
+  "requiredChecks": [
+    {
+      "id": "comparison",
+      "kind": "visual"
+    },
+    {
+      "id": "native-ratio",
+      "kind": "interaction"
+    },
+    {
+      "id": "battery",
+      "kind": "interaction"
+    },
+    {
+      "id": "voice",
+      "kind": "interaction"
+    },
+    {
+      "id": "analytics",
+      "kind": "interaction"
+    },
+    {
+      "id": "day",
+      "kind": "interaction"
+    },
+    {
+      "id": "responsive",
+      "kind": "visual"
+    },
+    {
+      "id": "climate",
+      "kind": "interaction"
+    }
+  ],
+  "checks": [
+    {
+      "id": "comparison",
+      "status": "pass",
+      "state": "Bosh ekran, tungi rejim",
+      "environment": {
+        "kind": "browser",
+        "name": "Google Chrome 158.0.8127.88",
+        "width": 1672,
+        "height": 941
+      },
+      "observed": "Dizayn namunasi bilan teng o‘lchamda solishtirildi. Ma’lumotlar joylashuvi saqlandi. Namuna xaritasi va piktogrammalar amaldagi assetlarga moslangan. Keyingi iqlim bar qo‘shimchasi 1920×1080 o‘lchamdagi avvalgi brauzer tasviri bilan solishtirildi.",
+      "artifacts": [
+        {
+          "path": "home-1672.png",
+          "kind": "image",
+          "sha256": "b1810c1dd126e63661b5f13c011fa86e474ea26d4d049db5b2e6870f2fe0e1e7"
+        }
+      ]
+    },
+    {
+      "id": "native-ratio",
+      "status": "pass",
+      "state": "BYD ekran nisbatidagi bosh ekran",
+      "environment": {
+        "kind": "browser",
+        "name": "Google Chrome 158.0.8127.88",
+        "width": 1920,
+        "height": 1080
+      },
+      "observed": "Xarita, batareya, musiqa, iqlim paneli va ilovalar tugmalari bir viewportda. Batafsil va musiqa tugmalari o‘z kartasiga sig‘adi. Xarita kattalashtirish, surish va markazga qaytish ko‘rildi. ODO, Trip 1 va Trip 2 yuqori paneldagi bir qatorda o‘qiladi. Batareya kartasida oxirgi 100% zaryadning namuna sana-soati ko‘rinadi.",
+      "artifacts": [
+        {
+          "path": "home-1920.png",
+          "kind": "image",
+          "sha256": "e1106387bb1fdb9dac43cd18a3e9c11505f75a1f394f2b643600a0f9c70a0f90"
+        }
+      ],
+      "steps": [
+        "HTML’ni brauzerda ochish",
+        "ODO, Trip 1 va Trip 2 yuqori panelda ko‘rinishini tekshirish",
+        "Xaritani kattalashtirish, klaviatura bilan surish va markazga qaytarish",
+        "Katta ko‘rinishni Escape bilan yopish",
+        "Marshrutni almashtirish"
+      ]
+    },
+    {
+      "id": "battery",
+      "status": "pass",
+      "state": "Batareya va masofa",
+      "environment": {
+        "kind": "browser",
+        "name": "Google Chrome 158.0.8127.88",
+        "width": 1920,
+        "height": 1080
+      },
+      "observed": "Nominal va taxminiy kWh, BYD va Panoptes SOH hamda yuqori paneldagi ODO, Trip 1 va Trip 2 namunalari ko‘rinadi. Oxirgi zaryad vaqti uchun zavod manbasi tasdiqlanmagani ko‘rsatilgan. Oyna 1920×1080 va 375 px da tekshirildi, Escape fokusni Batafsil tugmasiga qaytardi.",
+      "artifacts": [
+        {
+          "path": "battery-details.png",
+          "kind": "image",
+          "sha256": "91f662f97a55e825a0ca58aeb9ceed0abc1454ba713c9e9ff3c103c7502b598d"
+        }
+      ],
+      "steps": [
+        "Batafsil tugmasini ochish",
+        "KWh va ikki SOH qiymatini ko‘rish",
+        "Yuqori panel va tafsilotdagi uch masofa qiymatini solishtirish",
+        "Escape tugmasini bosish"
+      ]
+    },
+    {
+      "id": "voice",
+      "status": "pass",
+      "state": "O‘zbekcha ovozli yordamchi, DeepSeek Flash",
+      "environment": {
+        "kind": "browser",
+        "name": "Google Chrome 158.0.8127.88",
+        "width": 1920,
+        "height": 1080
+      },
+      "observed": "Chrome sinov mikrofonidan o‘zbekcha audio yozildi. Vosk ayrim so‘zlarni to‘g‘ri tanidi va eSpeak NG javobi brauzerda ijro etildi. Rejim almashtirish mikrofon yozuvini bekor qildi. Tasvir namunaviy tanilgan gap va DeepSeek javobini ko‘rsatadi.",
+      "artifacts": [
+        {
+          "path": "voice-preview.png",
+          "kind": "image",
+          "sha256": "b626ff4e925c01d6129d4cc29e4b6f682403189ed795f269783d30e671f967ed"
+        }
+      ],
+      "steps": [
+        "Ovoz oynasini ochish",
+        "Gapirish tugmasini bosish",
+        "Ovoz yozishni to‘xtatish",
+        "Ovozli javobni ijro etish"
+      ]
+    },
+    {
+      "id": "analytics",
+      "status": "pass",
+      "state": "Avto analitikasi, DeepSeek V4 Pro",
+      "environment": {
+        "kind": "browser",
+        "name": "Google Chrome 158.0.8127.88",
+        "width": 1920,
+        "height": 1080
+      },
+      "observed": "Namuna ko‘rsatkichlari va tahlil 1920×1080 oynaga sig‘di. 375 px oynada gorizontal siljish kuzatilmadi. Mahalliy faylda to‘liq bo‘lmagan safar energiyasi, maxfiy maydonlarning chiqarib tashlanishi va noto‘g‘ri fayl xatolari tekshirildi. DeepSeek javobi sinovniki.",
+      "artifacts": [
+        {
+          "path": "analytics-preview.png",
+          "kind": "image",
+          "sha256": "42e90f779de602a691935012012b1738db67333d480dcf2477ef667d45b1f3ef"
+        }
+      ],
+      "steps": [
+        "Ilovalar menyusidan Avto analitikasini ochish",
+        "Manba va ko‘rsatkichlarni ko‘rish",
+        "DeepSeek V4 Pro modelini tanlash",
+        "Tahlilni ishga tushirish va natijani ko‘rish"
+      ]
+    },
+    {
+      "id": "day",
+      "status": "pass",
+      "state": "Kunduzgi rejim",
+      "environment": {
+        "kind": "browser",
+        "name": "Google Chrome 158.0.8127.88",
+        "width": 1920,
+        "height": 1080
+      },
+      "observed": "Kunduzgi mavzu dialogdan tanlandi va HTML qayta yuklanganda saqlandi. Yandex Maps tanlovi ilovalar ro‘yxatiga o‘tdi.",
+      "artifacts": [
+        {
+          "path": "day-1920.png",
+          "kind": "image",
+          "sha256": "dfac1d04f97ccd81563c48d079e7b15e566e509487797baefcce256c2bd64e41"
+        }
+      ],
+      "steps": [
+        "Sozlamalarda Kun va Yandex Maps’ni tanlash",
+        "Ilovalar orqali Yandex Maps namunasini ochish",
+        "HTML’ni qayta yuklash"
+      ]
+    },
+    {
+      "id": "responsive",
+      "status": "pass",
+      "state": "Kichik ekran, klaviatura fokusi",
+      "environment": {
+        "kind": "browser",
+        "name": "Google Chrome 158.0.8127.88",
+        "width": 375,
+        "height": 812
+      },
+      "observed": "To‘liq sahifa tasviri. Xarita va kartalar ustma-ust joylashadi. Fokus halqasi ko‘rinadi. Gorizontal siljish yo‘q. ODO, Trip 1 va Trip 2 kichik ekranda yuqori panelning ikkinchi qatoriga sig‘adi. Batareya kartasida sana-soat «Batafsil» tugmasi yonida sig‘adi.",
+      "artifacts": [
+        {
+          "path": "small-375.png",
+          "kind": "image",
+          "sha256": "6a2f86743d1f16c8794eb30373d29eb4091609ead4c22c3dfba6da51478796d1"
+        }
+      ]
+    },
+    {
+      "id": "climate",
+      "status": "pass",
+      "state": "Konditsioner 23 °C, haydovchi isitishi 2 va yo‘lovchi shamollatishi 1",
+      "environment": {
+        "kind": "browser",
+        "name": "Google Chrome 158.0.8127.88",
+        "width": 1920,
+        "height": 1080
+      },
+      "observed": "Brauzer namunasida AC holati o‘zgardi. Harorat tugmalari AC o‘chganda ishlamadi va chegaralarda to‘xtadi. O‘rindiq darajalari alohida ishladi, boshqa zona o‘zgarmadi. Pastki qatorlar va kartalar ustma-ust tushmadi.",
+      "artifacts": [
+        {
+          "path": "climate-active.png",
+          "kind": "image",
+          "sha256": "fcc2f1cdbdd823c53a0154e772dade3620e5cb25b2cea65cbc9dd770018dc465"
+        },
+        {
+          "path": "baseline-before-climate.png",
+          "kind": "image",
+          "sha256": "14cb9cdf8efbcb3816760f417c9b39122477b3ee8cbbc983743469b6adce0c9b"
+        }
+      ],
+      "steps": [
+        "AC’ni o‘chirish va klaviaturadan yoqish",
+        "Haroratni 16–30 °C namuna oralig‘ida tekshirish",
+        "Haydovchi isitishini 0–2 oralig‘ida aylantirish",
+        "Yo‘lovchi shamollatishini klaviaturadan yoqish"
+      ]
+    }
+  ],
+  "unresolved": []
+}

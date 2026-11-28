@@ -1,0 +1,218 @@
+{
+  "schemaVersion": "uizze.visual-evidence.v1",
+  "scope": "BYD Launcher 0.1.0 APK, Android 10 ARM64 emulyatori. 1920×1080, 160 va 240 dpi, DiAuto v0.3.12 va undan qaytish. Fizik DiLink va Xiaomi 17 proyeksiyasi alohida sinovlar.",
+  "platform": "android",
+  "sources": [
+    {
+      "path": "../../../android/app/src/main/java/uz/bydauto/launcher/MainActivity.java",
+      "sha256": "c2924f0a706672179b5180a30d98131e4f35acb2d1b9bb7aa4fabbaa949d19b3"
+    },
+    {
+      "path": "../../../android/app/src/main/java/uz/bydauto/launcher/LauncherAssets.java",
+      "sha256": "bb602f841a664be5f2ef2dd3328295b22dc88932ebf3e2d7ecec57f54afb23f1"
+    },
+    {
+      "path": "../../../android/app/src/main/AndroidManifest.xml",
+      "sha256": "07fb5c7701c14345aaf47f6c4ad8e05622c9ac14f700cbc110272f5305bda51a"
+    },
+    {
+      "path": "../../../android/app/src/main/res/values/strings.xml",
+      "sha256": "554149cdaafc3bbb9c56690aa4557538f826fd1c7c441e35c3b460f1b626d304"
+    },
+    {
+      "path": "../../../android/app/src/main/res/values/styles.xml",
+      "sha256": "84a0418cea66fe5ee2e4df4a48dfbbfd1d141ea82c37048f479270eea0c7c3cf"
+    },
+    {
+      "path": "../../../android/app/build.gradle",
+      "sha256": "500bfd60512386a936467c406d6a911a64b5c2b664f431b7c63193c213d3837a"
+    },
+    {
+      "path": "../../../prototypes/launcher/index.html",
+      "sha256": "76de8becadeb856efa3f0fb954ccf86998ee28fbd55f00ed04bd0c0cb4a5e284"
+    },
+    {
+      "path": "../../../prototypes/launcher/launcher.js",
+      "sha256": "b7941882cdacec6f22e4d670b4301b8769784c3b94766f6c6913e8ab8c65bac4"
+    },
+    {
+      "path": "../../../prototypes/launcher/launcher.css",
+      "sha256": "d60d3d7bc72373d0708bc26cc09566b42aab06749890261d780d26773afdcd46"
+    },
+    {
+      "path": "../../../prototypes/launcher/assistant.js",
+      "sha256": "c2c2090b2c33f0aaec6e4e57de3fef60e7ab62744f1113e8837fe9091c7f57d1"
+    },
+    {
+      "path": "../../../prototypes/launcher/assets/atlas.jpg",
+      "sha256": "03ad9120c0bf2e3a5443793dfe5b0f6226be9a203a05273be23fc0e90174d049"
+    },
+    {
+      "path": "../../../prototypes/launcher/assets/type.woff2",
+      "sha256": "153fc85b70298beeb1d61a5f723331649e7f23bb77302a66e61cb3e2fbdb5e79"
+    },
+    {
+      "path": "../../../prototypes/launcher/assets/symbols.woff2",
+      "sha256": "989a8a74127ca1c48f9534145b6acdb0da2353e3e312b2fe73ea5e0f8eeddf57"
+    }
+  ],
+  "comparison": "target",
+  "target": {
+    "path": "../home-1920.png",
+    "kind": "image",
+    "sha256": "e1106387bb1fdb9dac43cd18a3e9c11505f75a1f394f2b643600a0f9c70a0f90"
+  },
+  "requiredChecks": [
+    {
+      "id": "layout",
+      "kind": "visual"
+    },
+    {
+      "id": "diauto",
+      "kind": "interaction"
+    },
+    {
+      "id": "notification",
+      "kind": "interaction"
+    },
+    {
+      "id": "unavailable",
+      "kind": "interaction"
+    },
+    {
+      "id": "compact",
+      "kind": "visual"
+    }
+  ],
+  "checks": [
+    {
+      "id": "layout",
+      "status": "pass",
+      "state": "Tun va kun rejimida Bosh ekran",
+      "environment": {
+        "kind": "simulator",
+        "name": "Android Emulator API 29 ARM64, WebView 91.0.4472.114",
+        "width": 1920,
+        "height": 1080
+      },
+      "observed": "1920×1080 HTML ko‘rinishi bilan taqqoslandi. WebView 91 da xarita marshruti va yozuvlari rangli chiqdi. Batareya, iqlim va pastki tugmalar to‘liq sig‘di.",
+      "artifacts": [
+        {
+          "path": "dark.png",
+          "kind": "image",
+          "sha256": "f1cdf67b512963cf6c80140107c85ea6a584ee830b2b8c820d5e1ee1e2b95943"
+        },
+        {
+          "path": "day.png",
+          "kind": "image",
+          "sha256": "575f8b622534ad03160dfb3f53a2ee811008ee420791145c88ae19063607aac7"
+        }
+      ]
+    },
+    {
+      "id": "diauto",
+      "status": "pass",
+      "state": "DiAuto v0.3.12 ochildi va Car Home orqali qaytildi",
+      "environment": {
+        "kind": "simulator",
+        "name": "Android Emulator API 29 ARM64, WebView 91.0.4472.114",
+        "width": 1920,
+        "height": 1080
+      },
+      "observed": "Android Auto tugmasi DiAuto’ning asosiy Activity’sini oldinga chiqardi. Car Home bosilganda BYD Launcher’ning Activity’si qayta oldinga chiqdi va Bosh ekran ko‘rindi.",
+      "artifacts": [
+        {
+          "path": "diauto.png",
+          "kind": "image",
+          "sha256": "37c130b72605f7effbc440b4a9dd38376667812e6e835d71d8af5e74f717823d"
+        },
+        {
+          "path": "dark.png",
+          "kind": "image",
+          "sha256": "f1cdf67b512963cf6c80140107c85ea6a584ee830b2b8c820d5e1ee1e2b95943"
+        }
+      ],
+      "steps": [
+        "Launcher’dagi Android Auto tugmasini bosish",
+        "DiAuto asosiy oynasini ko‘rish",
+        "Car Home tugmasini bosish",
+        "Bosh ekran qaytganini ko‘rish"
+      ]
+    },
+    {
+      "id": "notification",
+      "status": "pass",
+      "state": "Bosh ekranga qaytish bildirishnomasi",
+      "environment": {
+        "kind": "simulator",
+        "name": "Android Emulator API 29 ARM64, WebView 91.0.4472.114",
+        "width": 1920,
+        "height": 1080
+      },
+      "observed": "Bildirishnoma DiAuto oldinda bo‘lganda chiqdi. Bosilgach Launcher avvalgi mavzuni saqlab qaytdi va bildirishnoma yo‘qoldi.",
+      "artifacts": [
+        {
+          "path": "return.png",
+          "kind": "image",
+          "sha256": "f8e7378cdb2debac8b4c5509a2828da4f2f53bcead34ebec3b9c086267f7799d"
+        },
+        {
+          "path": "day.png",
+          "kind": "image",
+          "sha256": "575f8b622534ad03160dfb3f53a2ee811008ee420791145c88ae19063607aac7"
+        }
+      ],
+      "steps": [
+        "DiAuto’ni ochish",
+        "Android bildirishnomalar panelini ochish",
+        "Bosh ekranga qaytish bildirishnomasini bosish",
+        "Bosh ekran mavzusi va bildirishnoma yopilganini tekshirish"
+      ]
+    },
+    {
+      "id": "unavailable",
+      "status": "pass",
+      "state": "DiAuto o‘chirilgan",
+      "environment": {
+        "kind": "simulator",
+        "name": "Android Emulator API 29 ARM64, WebView 91.0.4472.114",
+        "width": 1920,
+        "height": 1080
+      },
+      "observed": "Android Auto bosilganda mahalliy sabab ko‘rindi. Android Back oynani yopdi va foydalanuvchi Bosh ekranda qoldi.",
+      "artifacts": [
+        {
+          "path": "unavailable.png",
+          "kind": "image",
+          "sha256": "0c4fd8438d3cd050f4f43bd8f121adcc22bfd1dc33b53a73331223ee5eeee7c1"
+        }
+      ],
+      "steps": [
+        "Emulyatorda DiAuto’ni o‘chirish",
+        "Launcher’dagi Android Auto tugmasini bosish",
+        "Sabab oynasini ko‘rish",
+        "Orqaga tugmasini bosish"
+      ]
+    },
+    {
+      "id": "compact",
+      "status": "pass",
+      "state": "240 dpi ekranda ixcham Launcher",
+      "environment": {
+        "kind": "simulator",
+        "name": "Android Emulator API 29 ARM64, 240 dpi, WebView 91",
+        "width": 1920,
+        "height": 1080
+      },
+      "observed": "1280×720 CSS viewportida pastki tugmalar, batareya va xarita sig‘di. Ikkala yo‘nalishda siljish bo‘lmadi.",
+      "artifacts": [
+        {
+          "path": "dense.png",
+          "kind": "image",
+          "sha256": "e86f1b81f59509940ab45f79abf573627e8b0424301742d606299d25bfd2524f"
+        }
+      ]
+    }
+  ],
+  "unresolved": []
+}

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BYD Launcher</string>
+    <string name="return_title">Bosh ekranga qaytish</string>
+    <string name="return_description">BYD Launcher’ni qayta ochish</string>
+    <string name="return_channel">Bosh ekranga qaytish</string>
+    <string name="diauto_unavailable">DiAuto o‘rnatilmagan yoki o‘chirilgan. DiAuto’ni yoqing va Android Auto’ni qayta bosing.</string>
+    <string name="diauto_failed">DiAuto’ni ochib bo‘lmadi. DiAuto’ni BYD ilovalari ro‘yxatidan tekshiring.</string>
+    <string name="home_failed">BYD bosh ekranini ochib bo‘lmadi. Tizimning Home tugmasidan foydalaning.</string>
+    <string name="adb_title">ADB diagnostikasi</string>
+    <string name="adb_intro">Launcher mahalliy ADB xizmati va BYD SDK qiymatlarini tekshiradi. Android tasdiqlash oynasini ko‘rsatsa, Launcher kalitiga ruxsat bering.</string>
+    <string name="adb_start">Tekshirish</string>
+    <string name="adb_close">Yopish</string>
+    <string name="adb_wait">Tekshirilmoqda… Android ruxsat so‘rasa, shu ekranda tasdiqlang.</string>
+    <string name="adb_connected">ADB ulandi. Launcher kaliti qabul qilindi.</string>
+    <string name="adb_offline">Mahalliy ADB xizmati javob bermadi (127.0.0.1:5555).</string>
+    <string name="adb_approval_required">ADB kaliti tasdiqlanmadi. Yana tekshirib, Android oynasida ruxsat bering.</string>
+    <string name="adb_auth_disabled">ADB kalit so‘ramadi. Diagnostika uchun kalit bilan tasdiqlanadigan ADB kerak.</string>
+    <string name="adb_failed">ADB ulanishi yoki diagnostika javobi tekshiruvi muvaffaqiyatsiz.</string>
+    <string name="adb_device">Qurilma: %1$s · Firmware: %2$s</string>
+    <string name="adb_uid">ADB jarayoni UID: %1$s</string>
+    <string name="adb_service">autoservice: %1$s</string>
+    <string name="adb_incomplete">Qurilma tekshiruvi to‘liq javob qaytarmadi.</string>
+    <string name="adb_access">%1$s SDK: %2$s · Ruxsat turi: %3$s\nLauncher: %4$s · ADB shell paketi: %5$s</string>
+    <string name="adb_present">bor</string>
+    <string name="adb_missing">topilmadi</string>
+    <string name="adb_declared">e’lon qilingan</string>
+    <string name="adb_allowed">bor</string>
+    <string name="adb_denied">yo‘q</string>
+    <string name="adb_reading_sdk">BYD SDK qiymatlari o‘qilmoqda…</string>
+    <string name="adb_target_confirmed">Song Plus EV · DiLink 3.0 qurilma profili mos</string>
+    <string name="adb_sample">BYD SDK o‘qishi · %1$s</string>
+    <string name="adb_raw_readings">BYD SDK javoblari</string>
+    <string name="adb_metric_soc">Zaryad</string>
+    <string name="adb_metric_range">Qolgan masofa</string>
+    <string name="adb_metric_energy">Qolgan energiya</string>
+    <string name="adb_metric_capacity">Taxminiy to‘liq sig‘im</string>
+    <string name="adb_metric_soh">BYD SOH</string>
+    <string name="adb_metric_odo">ODO</string>
+    <string name="adb_metric_trip1">Trip 1</string>
+    <string name="adb_metric_trip2">Trip 2</string>
+    <string name="adb_sdk_denied">ruxsat yo‘q</string>
+    <string name="adb_sdk_missing">SDK klassi topilmadi</string>
+    <string name="adb_method_missing">metod topilmadi</string>
+    <string name="adb_value_unavailable">qiymat mavjud emas</string>
+    <string name="adb_sdk_error">o‘qish xatosi</string>
+</resources>

@@ -1,0 +1,37 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+def launcherWeb = layout.projectDirectory.dir('../../prototypes/launcher')
+def launcherAssets = layout.buildDirectory.dir('generated/launcher-assets')
+
+tasks.register('copyLauncherAssets', Sync) {
+    from(launcherWeb) {
+        include 'index.html', 'launcher.css', 'launcher.js', 'assistant.js', 'assets/**'
+    }
+    into(launcherAssets.map { it.dir('launcher') })
+}
+
+android {
+    namespace 'uz.bydauto.launcher'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+
+    defaultConfig {
+        applicationId 'uz.bydauto.launcher'
+        minSdk 29
+        targetSdk 34
+        versionCode 5
+        versionName '0.2.3'
+    }
+
+    sourceSets.main.assets.srcDir(launcherAssets)
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+tasks.named('preBuild') {
+    dependsOn tasks.named('copyLauncherAssets')
+}

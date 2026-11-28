@@ -1,0 +1,108 @@
+{
+  "schemaVersion": "uizze.visual-evidence.v1",
+  "scope": "BYD Launcher 0.2.0 bosh ekrani, BYD SDK mavjud bo‘lmagan Android 10 emulyatoridagi holat.",
+  "platform": "android",
+  "sources": [
+    {
+      "path": "../../../android/app/build.gradle",
+      "sha256": "9b3397dabe4a564039931b12cb740ab80da3a3f774888cdb70c121300fb6d031"
+    },
+    {
+      "path": "../../../android/app/src/main/AndroidManifest.xml",
+      "sha256": "b8ea4925c8e9bbc0c85860011f58fb1bf2ea4ce68eac63b4af6c24f6711f1afe"
+    },
+    {
+      "path": "../../../android/app/src/main/java/uz/bydauto/launcher/BydTelemetry.java",
+      "sha256": "65d7ec6703bf5f8d777a3076da3636c0f228e1b36cafe7305662bd630c5583b4"
+    },
+    {
+      "path": "../../../android/app/src/main/java/uz/bydauto/launcher/LauncherAssets.java",
+      "sha256": "bb602f841a664be5f2ef2dd3328295b22dc88932ebf3e2d7ecec57f54afb23f1"
+    },
+    {
+      "path": "../../../android/app/src/main/java/uz/bydauto/launcher/MainActivity.java",
+      "sha256": "f1ff3a032bad777f84db4851d7a42b4d1cbdde460ad5199a640e7be3088a779a"
+    },
+    {
+      "path": "../../../android/app/src/main/java/uz/bydauto/launcher/TelemetryReading.java",
+      "sha256": "7f9f5a732a6634e64e349b869dd470062c6fef3a0a5b03455c79c78d3488466d"
+    },
+    {
+      "path": "../../../android/app/src/main/java/uz/bydauto/launcher/VehicleTelemetry.java",
+      "sha256": "c24fde3e43a21352257204b2047eabd3467928fd818183bc9330efb3d1726655"
+    },
+    {
+      "path": "../../../android/app/src/main/res/values/strings.xml",
+      "sha256": "554149cdaafc3bbb9c56690aa4557538f826fd1c7c441e35c3b460f1b626d304"
+    },
+    {
+      "path": "../../../android/app/src/main/res/values/styles.xml",
+      "sha256": "84a0418cea66fe5ee2e4df4a48dfbbfd1d141ea82c37048f479270eea0c7c3cf"
+    },
+    {
+      "path": "../../../prototypes/launcher/index.html",
+      "sha256": "7a2236e65c9b646d9089e96acf5cffaf93e77c2431a518d2732f75a30be57eee"
+    },
+    {
+      "path": "../../../prototypes/launcher/launcher.css",
+      "sha256": "2346f1c9aaae95af413ffc43ecde577a078f736662a847d9837f9f136a8a05b8"
+    },
+    {
+      "path": "../../../prototypes/launcher/launcher.js",
+      "sha256": "55e44642ae6fa5fb5a55377410e8d7634766b4516deae36998031a41bf6ce591"
+    },
+    {
+      "path": "../../../prototypes/launcher/assistant.js",
+      "sha256": "b65372cc74836b37f35b04c300cd944549d9f2bd8443ea94f79e7be9b8159475"
+    },
+    {
+      "path": "../../../prototypes/launcher/assets/Apache-2.0.txt",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "path": "../../../prototypes/launcher/assets/OFL.txt",
+      "sha256": "e07fd1167c2aaaa6fb965dd66e1e73b13c9c95b76b2d648b6e938780f30b37af"
+    },
+    {
+      "path": "../../../prototypes/launcher/assets/atlas.jpg",
+      "sha256": "03ad9120c0bf2e3a5443793dfe5b0f6226be9a203a05273be23fc0e90174d049"
+    },
+    {
+      "path": "../../../prototypes/launcher/assets/symbols.woff2",
+      "sha256": "989a8a74127ca1c48f9534145b6acdb0da2353e3e312b2fe73ea5e0f8eeddf57"
+    },
+    {
+      "path": "../../../prototypes/launcher/assets/type.woff2",
+      "sha256": "153fc85b70298beeb1d61a5f723331649e7f23bb77302a66e61cb3e2fbdb5e79"
+    }
+  ],
+  "comparison": "existing-system",
+  "requiredChecks": [
+    {
+      "id": "sdk-unavailable",
+      "kind": "visual"
+    }
+  ],
+  "checks": [
+    {
+      "id": "sdk-unavailable",
+      "status": "pass",
+      "state": "Bosh ekran, SDK mavjud emas",
+      "environment": {
+        "kind": "simulator",
+        "name": "Android Emulator API 29 ARM64, WebView 91",
+        "width": 1920,
+        "height": 1080
+      },
+      "observed": "Ulanmagan holati ko‘rindi. Batareya, masofa, ODO va ikkala Trip qiymati o‘rnida chiziq chiqdi. Asosiy tugmalar ekranga sig‘di.",
+      "artifacts": [
+        {
+          "path": "android-unavailable.png",
+          "sha256": "40d2ab9ca557cece95f5a170ee65526e7a8f0b2af48a02ec9481d714e63b0290",
+          "kind": "image"
+        }
+      ]
+    }
+  ],
+  "unresolved": []
+}
