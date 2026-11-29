@@ -71,11 +71,13 @@ final class LoopbackAdb {
 
     /**
      * Run one shell command through the already-approved loopback ADB service and
-     * return its stdout. The daemon launch uses this; normal diagnostics keep using
-     * {@link #inspect()}.
+     * return its stdout. ADB's OPEN payload is a service name, not a raw command, so
+     * the {@code shell:} prefix is mandatory. The daemon launch uses this; normal
+     * diagnostics keep using {@link #inspect()}.
      */
     static Result exec(String command) {
-        return run(nulTerminated(command));
+        String service = command.startsWith("shell:") ? command : "shell:" + command;
+        return run(nulTerminated(service));
     }
 
     private static Result run(byte[] command) {

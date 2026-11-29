@@ -120,6 +120,12 @@ Android 10 emulyatorida sinov SDK’si bilan AC yoqish va o‘chirish, °C va °
 
 Sinov daemonida aloqa uzilgach getter bir marta qayta yuborildi. Yozish javobi yo‘qolganda daemon faqat bitta buyruq oldi va `OUTCOME_UNKNOWN` qaytdi. Shell uzilgandan keyin `direct` orqali ochilgan metodlar ishladi. Fizik DiLink’da iqlim boshqaruvi [T-05](acceptance.md) bo‘yicha tekshiriladi.
 
+## 2026-11-29 transport tuzatishlari
+
+`LoopbackAdb.exec()` endi ADB `OPEN` payload’ini `shell:` prefiksi bilan yuboradi; prefikssiz buyruq Android 10 adbd tomonidan servis sifatida tanilmagan edi. `BydSdk` read chaqiruvi `ERROR` qaytarsa shell transportini sinaydi va o‘lik Binder handle’ini `invalidate()` qiladi; daemon `reset` operatsiyasi bilan o‘z keshini tozalaydi. `BydSdkDaemon` socket serverini alohida thread’ga ko‘chirib, asosiy threadda `Looper.loop()` ishga tushirildi.
+
+`assembleDebug` va `lintDebug` o‘tdi: `0` xato, `4` avvaldan mavjud ogohlantirish. Emulyatorda daemon `Looper.loop` bilan ko‘tarildi va `hello`, `probe`, `reset` tekshirildi. Emulyatorning adbd TCP `5555` porti ilova jarayoniga ochilmagani sabab Launcher’dan to‘liq shell zanjiri emulyatorda tasdiqlanmadi; fizik DiLink sinovi qoladi.
+
 [^methods]: [DiLink 3.0 BYD framework metodlari](https://github.com/adricl/byd-tablet-decompiled/blob/63e2044/BYD_Framework_Methods.md)
 [^parser]: [BYD ma’lumotlarini yig‘uvchi kod](https://github.com/samuelvoltarius/panoptes/blob/13a63afb6f102eea5633c9c6ac5397a43da25a47/app/src/main/java/at/greenchili/surfmate/byd/BydDataCollector.java)
 [^apk]: [Launcher APK qurish va o‘rnatish](../../../android/README.md)

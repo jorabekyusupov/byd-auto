@@ -1,5 +1,11 @@
 # Bilimlar bazasi o‘zgarishlari
 
+## 2026-11-29
+
+- `LoopbackAdb.exec()` ADB `OPEN` payload’iga majburiy `shell:` servis prefiksini qo‘shdi. Android 10 adbd prefikssiz daemon launch/copy buyruqlarini servis sifatida qabul qilmaydi.
+- `BydSdk` read chaqiruvi `ERROR` qaytarsa shell transportini sinaydi va o‘lik Binder handle’ini `invalidate()` qiladi. Daemon `reset` operatsiyasi bilan o‘z qurilma keshini tozalaydi.
+- `BydSdkDaemon` socket serverini alohida thread’ga ko‘chirib, asosiy threadda `Looper.loop()` ishga tushirildi; BYD callback xabarlari endi navbatda qolmaydi.
+
 ## 2026-11-28
 
 - OKF v0.3 bazasi yaratildi. [Qurilma profili](vehicle/profile.md), [modullar o‘rtasidagi bog‘lanishlar](integrations/product.md) va [qarorlar](decisions/project.md) jamlandi.

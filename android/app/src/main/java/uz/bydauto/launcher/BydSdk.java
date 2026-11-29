@@ -263,15 +263,21 @@ final class BydSdk {
         lastTransport = "direct";
         Reply receiver = direct.probe(device.className, device.permission);
         Reply reply = receiver.isOk() ? invoke(receiver.value(), method, parameterTypes, arguments) : receiver;
+        Reply result = reply;
         if (shell != null && (!receiver.isOk() || reply.state == State.DENIED
-                || reply.state == State.METHOD_MISSING)) {
+                || reply.state == State.METHOD_MISSING
+                || (!write && reply.state == State.ERROR))) {
             Reply shellReply = shell.call(device.className, method, parameterTypes, arguments, write);
             if (shellReply != null && useShellReply(reply, shellReply)) {
                 lastTransport = "shell";
-                return shellReply;
+                result = shellReply;
             }
         }
-        return reply;
+        if (result.state == State.ERROR) {
+            // The cached handle may point at a dead binder; force a fresh probe.
+            invalidate(device.className);
+        }
+        return result;
     }
 
     private static boolean useShellReply(Reply directReply, Reply shellReply) {
@@ -284,6 +290,7 @@ final class BydSdk {
         if (className == null) return;
         devices.remove(className);
         direct.invalidate(className);
+        if (shell != null) shell.invalidate(className);
     }
 
     private static Reply invoke(Object receiver, String name, Class<?>[] parameterTypes,
@@ -610,6 +617,20 @@ final class BydSdk {
                 closeLocked();
                 lastError = String.valueOf(failure);
                 return null;
+            }
+        }
+
+        synchronized void invalidate(String className) {
+            if (socket == null || socket.isClosed()) return;
+            try {
+                JSONObject request = new JSONObject();
+                request.put("token", token);
+                request.put("op", "reset");
+                request.put("device", className);
+                requestLocked(request);
+            } catch (Exception failure) {
+                closeLocked();
+                lastError = String.valueOf(failure);
             }
         }
 

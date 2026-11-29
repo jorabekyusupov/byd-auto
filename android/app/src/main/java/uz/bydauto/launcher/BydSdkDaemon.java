@@ -70,6 +70,23 @@ public final class BydSdkDaemon {
                 + ", uid=" + android.os.Process.myUid());
 
         BydSdk sdk = BydSdk.daemon(context);
+        Thread server = new Thread(() -> {
+            try {
+                runServer(port, token, sdk);
+            } catch (Throwable failure) {
+                System.err.println(TAG + ": server crashed: " + failure);
+                quitMainLooper();
+            }
+        }, "BydSdkServer");
+        server.setDaemon(true);
+        server.start();
+
+        // Keep the main thread dispatching BYD callback messages while the socket
+        // server owns the blocking request loop.
+        Looper.loop();
+    }
+
+    private static void runServer(int port, String token, BydSdk sdk) {
         try (ServerSocket server = new ServerSocket(port, 4,
                 InetAddress.getByName("127.0.0.1"))) {
             server.setSoTimeout(IDLE_ACCEPT_TIMEOUT_MS);
@@ -80,15 +97,23 @@ public final class BydSdkDaemon {
                     handle(client, sdk, token);
                 } catch (SocketTimeoutException idle) {
                     System.out.println(TAG + ": idle timeout");
+                    quitMainLooper();
                     return;
                 } catch (IOException failure) {
                     System.err.println(TAG + ": accept failed: " + failure);
+                    quitMainLooper();
                     return;
                 }
             }
         } catch (IOException failure) {
             System.err.println(TAG + ": server failed on port " + port + ": " + failure);
+            quitMainLooper();
         }
+    }
+
+    private static void quitMainLooper() {
+        Looper main = Looper.getMainLooper();
+        if (main != null) main.quitSafely();
     }
 
     private static void handle(Socket client, BydSdk sdk, String token) throws IOException {
@@ -135,6 +160,10 @@ public final class BydSdkDaemon {
                         response = BydSdkWire.encodeReply(reply);
                         break;
                     }
+                    case "reset":
+                        sdk.invalidate(request.optString("device", ""));
+                        response.put("ok", true);
+                        break;
                     case "shutdown":
                         response.put("ok", true);
                         writer.println(response);
