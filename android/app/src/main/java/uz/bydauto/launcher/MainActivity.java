@@ -8,17 +8,23 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.widget.Toast;
+import java.io.File;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Function;
@@ -30,10 +36,14 @@ public final class MainActivity extends Activity {
     private static final String RETURN_CHANNEL = "diauto_return";
     private static final int RETURN_NOTIFICATION = 1;
     private static final int NOTIFICATION_PERMISSION = 2;
+    private static final int LOCATION_PERMISSION = 3;
 
     private WebView page;
     private NotificationManager notifications;
     private VehicleTelemetry telemetry;
+    private MediaBridge media;
+    private AppCatalog appCatalog;
+    private LocationBridge location;
     private final ExecutorService diagnostics = Executors.newSingleThreadExecutor();
     private AlertDialog diagnosticsDialog;
     private boolean diagnosticsRunning;
@@ -44,6 +54,9 @@ public final class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         notifications = getSystemService(NotificationManager.class);
         telemetry = new VehicleTelemetry(getApplicationContext());
+        media = new MediaBridge(getApplicationContext());
+        appCatalog = new AppCatalog(getApplicationContext());
+        location = new LocationBridge(getApplicationContext());
         if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true);
         }
@@ -55,7 +68,7 @@ public final class MainActivity extends Activity {
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
-        settings.setBlockNetworkLoads(true);
+        settings.setBlockNetworkLoads(false);
         settings.setTextZoom(100);
         page.addJavascriptInterface(new LauncherActions(), "BydLauncher");
         setContentView(page);
@@ -69,10 +82,12 @@ public final class MainActivity extends Activity {
         notifications.cancel(RETURN_NOTIFICATION);
         page.onResume();
         telemetry.resume();
+        location.resume();
     }
 
     @Override
     protected void onPause() {
+        location.pause();
         telemetry.pause();
         page.onPause();
         super.onPause();
@@ -139,6 +154,17 @@ public final class MainActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
         if (requestCode == NOTIFICATION_PERMISSION && !isFinishing()) openDiAuto(false);
+        if (requestCode == LOCATION_PERMISSION && !isFinishing()) location.resume();
+    }
+
+    private void requestLocationPermission() {
+        if (location.hasPermission()) {
+            location.resume();
+            return;
+        }
+        requestPermissions(
+                new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION},
+                LOCATION_PERMISSION);
     }
 
     private void showReturnNotification() {
@@ -174,6 +200,74 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void openMusic() {
+        openMusicAndMaybePlay(false);
+    }
+
+    private void openMusicAndMaybePlay(boolean autoPlay) {
+        String pkg = appCatalog.resolveMusicPackage(media.activePackageName());
+        Intent launch = appCatalog.buildAppLaunchIntent(pkg);
+        if (launch == null) {
+            showAppError("music", R.string.music_unavailable);
+            return;
+        }
+        try {
+            showReturnNotification();
+            startActivity(launch);
+            if (autoPlay && page != null) {
+                page.postDelayed(() -> media.dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY, pkg), 1_400L);
+            }
+        } catch (ActivityNotFoundException | SecurityException error) {
+            notifications.cancel(RETURN_NOTIFICATION);
+            showAppError("music", R.string.music_failed);
+        }
+    }
+
+    private void openMap(String provider, String query, double lat, double lon) {
+        Intent launch = appCatalog.buildMapLaunchIntent(provider, query, lat, lon);
+        if (launch == null) {
+            showAppError("map", R.string.map_unavailable);
+            return;
+        }
+        try {
+            showReturnNotification();
+            startActivity(launch);
+        } catch (ActivityNotFoundException | SecurityException error) {
+            notifications.cancel(RETURN_NOTIFICATION);
+            showAppError("map", R.string.map_failed);
+        }
+    }
+
+    private void launchApp(String packageName) {
+        Intent launch = appCatalog.buildAppLaunchIntent(packageName);
+        if (launch == null) {
+            Toast.makeText(this, R.string.app_launch_failed, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            showReturnNotification();
+            startActivity(launch);
+        } catch (ActivityNotFoundException | SecurityException error) {
+            notifications.cancel(RETURN_NOTIFICATION);
+            Toast.makeText(this, R.string.app_launch_failed, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void openNotificationAccessSettings() {
+        Intent intent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            showReturnNotification();
+            startActivity(intent);
+        } catch (ActivityNotFoundException | SecurityException fallback) {
+            try {
+                startActivity(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (ActivityNotFoundException | SecurityException ignored) {
+                notifications.cancel(RETURN_NOTIFICATION);
+            }
+        }
+    }
+
     private void showAppError(String service, int message) {
         page.evaluateJavascript("showLauncherAppError(" + JSONObject.quote(service) + ","
                 + JSONObject.quote(getString(message)) + ")", null);
@@ -181,19 +275,34 @@ public final class MainActivity extends Activity {
 
     private void showDiagnostics() {
         if (isFinishing() || isDestroyed() || diagnosticsRunning || diagnosticsDialog != null) return;
+        final String[] latestReport = {null};
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle(R.string.adb_title)
                 .setMessage(R.string.adb_intro)
                 .setNegativeButton(R.string.adb_close, null)
+                .setNeutralButton(R.string.adb_copy, null)
                 .setPositiveButton(R.string.adb_start, null)
                 .create();
         dialog.setOnDismissListener(ignored -> diagnosticsDialog = null);
         diagnosticsDialog = dialog;
         dialog.show();
+        View copyButton = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+        copyButton.setEnabled(false);
+        copyButton.setOnClickListener(ignored -> {
+            String text = latestReport[0];
+            if (text == null || text.isEmpty()) return;
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText("BYD SDK Probe", text));
+                Toast.makeText(this, R.string.adb_copied, Toast.LENGTH_SHORT).show();
+            }
+        });
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
             if (diagnosticsRunning) return;
             diagnosticsRunning = true;
             button.setEnabled(false);
+            copyButton.setEnabled(false);
+            latestReport[0] = null;
             dialog.setMessage(getString(R.string.adb_wait));
             diagnostics.execute(() -> {
                 String access = DeviceDiagnostics.report(getApplicationContext());
@@ -203,11 +312,24 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     dialog.setMessage(access + "\n\n" + getString(R.string.adb_reading_sdk));
-                    telemetry.probe(result -> {
-                        diagnosticsRunning = false;
-                        if (!dialog.isShowing() || isFinishing() || isDestroyed()) return;
-                        dialog.setMessage(DeviceDiagnostics.withTelemetry(getApplicationContext(), access, result));
-                        button.setEnabled(true);
+                    telemetry.probe(probe -> {
+                        String report = DeviceDiagnostics.withTelemetry(
+                                getApplicationContext(), access, probe.telemetry(),
+                                probe.climateChecks(), probe.sdkProbe());
+                        diagnostics.execute(() -> {
+                            File saved = BydSdkProbe.export(getApplicationContext(), report);
+                            String finalText = saved != null
+                                    ? report + "\n\n" + getString(R.string.adb_saved_file, saved.getAbsolutePath())
+                                    : report;
+                            runOnUiThread(() -> {
+                                diagnosticsRunning = false;
+                                if (!dialog.isShowing() || isFinishing() || isDestroyed()) return;
+                                latestReport[0] = finalText;
+                                dialog.setMessage(finalText);
+                                button.setEnabled(true);
+                                copyButton.setEnabled(true);
+                            });
+                        });
                     });
                 });
             });
@@ -224,6 +346,16 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void commandVehicle(Function<BydVehicleControl, BydClimate.CommandResult> command) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            telemetry.commandVehicle(command, result -> {
+                if (isFinishing() || isDestroyed()) return;
+                page.evaluateJavascript("window.finishVehicleCommand(" + JSONObject.quote(result.name()) + ")", null);
+            });
+        });
+    }
+
     private final class LauncherActions {
         @JavascriptInterface
         public String vehicleTelemetry() {
@@ -233,6 +365,21 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public String vehicleClimate() {
             return telemetry.climateSnapshot();
+        }
+
+        @JavascriptInterface
+        public String vehicleStatus() {
+            return telemetry.statusSnapshot();
+        }
+
+        @JavascriptInterface
+        public String vehicleTrips() {
+            return telemetry.tripsSnapshot();
+        }
+
+        @JavascriptInterface
+        public boolean resetTrip(int slot) {
+            return telemetry.resetTrip(slot);
         }
 
         @JavascriptInterface
@@ -251,6 +398,41 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void setClimateWindLevel(int level) {
+            commandClimate(climate -> climate.setWindLevel(level));
+        }
+
+        @JavascriptInterface
+        public void setClimateWindMode(String mode) {
+            commandClimate(climate -> climate.setWindMode(mode));
+        }
+
+        @JavascriptInterface
+        public void setClimateCycleMode(String mode) {
+            commandClimate(climate -> climate.setCycleMode(mode));
+        }
+
+        @JavascriptInterface
+        public void setClimateDefrost(int area, boolean on) {
+            commandClimate(climate -> climate.setDefrost(area, on));
+        }
+
+        @JavascriptInterface
+        public void setClimateSync(boolean synced) {
+            commandClimate(climate -> climate.setSync(synced));
+        }
+
+        @JavascriptInterface
+        public void setVehicleRegen(String mode) {
+            commandVehicle(control -> control.setEnergyFeedback(mode));
+        }
+
+        @JavascriptInterface
+        public void setVehicleChargeLimit(int pct) {
+            commandVehicle(control -> control.setChargeLimit(pct));
+        }
+
+        @JavascriptInterface
         public void showDiagnostics() {
             runOnUiThread(MainActivity.this::showDiagnostics);
         }
@@ -266,6 +448,76 @@ public final class MainActivity extends Activity {
         public void openBydHome() {
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) MainActivity.this.openBydHome();
+            });
+        }
+
+        @JavascriptInterface
+        public String mediaSnapshot() {
+            return media.snapshot();
+        }
+
+        @JavascriptInterface
+        public boolean mediaControl(String action, long seekMs) {
+            if (("toggle".equals(action) || "play".equals(action))
+                    && !media.hasActiveController()
+                    && appCatalog.isInstalled(AppCatalog.YANDEX_MUSIC)) {
+                media.dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY, AppCatalog.YANDEX_MUSIC);
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        MainActivity.this.openMusicAndMaybePlay(true);
+                    }
+                });
+                return true;
+            }
+            return media.control(action, seekMs);
+        }
+
+        @JavascriptInterface
+        public String locationSnapshot() {
+            return location.snapshotJson();
+        }
+
+        @JavascriptInterface
+        public void requestLocationPermission() {
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) MainActivity.this.requestLocationPermission();
+            });
+        }
+
+        @JavascriptInterface
+        public String installedApps() {
+            return appCatalog.snapshotJson();
+        }
+
+        @JavascriptInterface
+        public void openMusic() {
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) MainActivity.this.openMusic();
+            });
+        }
+
+        @JavascriptInterface
+        public void openMap(String provider, String query, double lat, double lon) {
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    MainActivity.this.openMap(provider, query, lat, lon);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void launchApp(String packageName) {
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) MainActivity.this.launchApp(packageName);
+            });
+        }
+
+        @JavascriptInterface
+        public void openNotificationAccessSettings() {
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    MainActivity.this.openNotificationAccessSettings();
+                }
             });
         }
     }

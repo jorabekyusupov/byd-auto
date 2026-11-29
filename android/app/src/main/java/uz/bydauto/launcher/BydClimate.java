@@ -4,23 +4,34 @@ import android.content.Context;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.lang.reflect.Field;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.function.IntPredicate;
 import java.util.function.Supplier;
 
 final class BydClimate {
-    private static final String AC = "android.hardware.bydauto.ac.BYDAutoAcDevice";
-    private static final String SETTING = "android.hardware.bydauto.setting.BYDAutoSettingDevice";
-    private static final String AC_GET = "android.permission.BYDAUTO_AC_GET";
-    private static final String SETTING_GET = "android.permission.BYDAUTO_SETTING_GET";
+    static final String AC = "android.hardware.bydauto.ac.BYDAutoAcDevice";
+    static final String SETTING = "android.hardware.bydauto.setting.BYDAutoSettingDevice";
+    static final String AC_GET = "android.permission.BYDAUTO_AC_GET";
+    static final String SETTING_GET = "android.permission.BYDAUTO_SETTING_GET";
     private static final int DRIVER = 1;
     private static final int PASSENGER = 2;
     private static final int TOUCH_CONTROL = 0;
+    private static final int VOICE_CONTROL = 1;
+    private static final int AC_DEVICE_TYPE = 1000;
+    private static final int FALLBACK_AC_WIND_LEVEL_SET = 0x1DE0000C;
+    private static final int FALLBACK_AC_CYCLE_MODE_SET = 501219355;
+    private static final int FALLBACK_AC_DEFROST_FRONT_SET = 501219362;
+    private static final int FALLBACK_AC_DEFROST_REAR_SET = 501219357;
     private static final Class<?>[] ONE_INT = {int.class};
     private static final Class<?>[] TWO_INTS = {int.class, int.class};
+    private static final Class<?>[] THREE_INTS = {int.class, int.class, int.class};
     private static final Class<?>[] FOUR_INTS = {int.class, int.class, int.class, int.class};
 
-    enum CommandResult { CONFIRMED, DENIED, UNAVAILABLE, FAILED, UNCONFIRMED, CANCELLED }
+    enum CommandResult { CONFIRMED, PARK_REQUIRED, DENIED, UNAVAILABLE, FAILED, UNCONFIRMED, CANCELLED }
 
-    private enum TemperatureUnit {
+    enum TemperatureUnit {
         CELSIUS("°C", 17, 33), FAHRENHEIT("°F", 64, 91);
 
         final String symbol;
@@ -55,6 +66,13 @@ final class BydClimate {
         Reading driverVent = seat(setting, DRIVER, false);
         Reading passengerHeat = seat(setting, PASSENGER, true);
         Reading passengerVent = seat(setting, PASSENGER, false);
+        Reading fanLevel = readInt(ac.call("getAcWindLevel"), 0, 7);
+        Reading windMode = readInt(ac.call("getAcWindMode"), 1, 5);
+        Reading cycleMode = readInt(ac.call("getAcCycleMode"), 0, 1);
+        Reading syncMode = readInt(ac.call("getAcTemperatureControlMode"), 0, 1);
+        Reading frontDefrost = readInt(ac.call("getAcDefrostState", int.class, 1), 0, 1);
+        Reading rearDefrost = readInt(ac.call("getAcDefrostState", int.class, 2), 0, 1);
+        Reading steeringHeat = readInt(setting.call("getSteeringWheelHeatingState"), 0, 1);
         try {
             JSONObject result = new JSONObject()
                     .put("status", status(power, temperature, driverHeat, driverVent, passengerHeat, passengerVent))
@@ -64,6 +82,23 @@ final class BydClimate {
                     .put("driverVent", driverVent.value())
                     .put("passengerHeat", passengerHeat.value())
                     .put("passengerVent", passengerVent.value());
+            if (fanLevel.value() != null) result.put("fanLevel", fanLevel.value());
+            if (windMode.value() != null) result.put("windMode", decodeWindMode(windMode.value()));
+            if (cycleMode.value() != null) result.put("cycleMode", cycleMode.value() == 1 ? "internal" : "external");
+            // OEM BYDAutoAcDevice: 0 = TOGETHER (SYNC on), 1 = SEPARATE (SYNC off).
+            if (syncMode.value() != null) result.put("sync", syncMode.value() == 0);
+            if (frontDefrost.value() != null) result.put("frontDefrost", frontDefrost.value() == 1);
+            if (rearDefrost.value() != null) result.put("rearDefrost", rearDefrost.value() == 1);
+            if (steeringHeat.value() != null) result.put("steeringHeat", steeringHeat.value() == 1);
+            result.put("capabilities", new JSONObject()
+                    .put("windLevel", fanLevel.value() != null)
+                    .put("windMode", windMode.value() != null)
+                    .put("cycleMode", cycleMode.value() != null)
+                    .put("sync", syncMode.value() != null)
+                    .put("frontDefrost", frontDefrost.value() != null)
+                    .put("rearDefrost", rearDefrost.value() != null)
+                    .put("auto", false)
+                    .put("steeringHeat", false));
             if (temperature.value() != null) {
                 TemperatureUnit unit = temperatureUnit(temperature.value());
                 result.put("unit", unit.symbol).put("min", unit.min).put("max", unit.max);
@@ -72,6 +107,59 @@ final class BydClimate {
         } catch (JSONException impossible) {
             return "{\"status\":\"no_data\"}";
         }
+    }
+
+    static String decodeWindMode(int code) {
+        return switch (code) {
+            case 1 -> "face";
+            case 2 -> "face_foot";
+            case 3 -> "foot";
+            case 4, 5 -> "defrost_foot";
+            default -> "face";
+        };
+    }
+
+    static int encodeWindMode(String mode) {
+        if (mode == null) return -1;
+        return switch (mode) {
+            case "face" -> 1;
+            case "face_foot" -> 2;
+            case "foot" -> 3;
+            case "defrost_foot" -> 4;
+            default -> -1;
+        };
+    }
+
+    static int encodeCycleMode(String mode) {
+        if ("external".equals(mode)) return 0;
+        if ("internal".equals(mode)) return 1;
+        return -1;
+    }
+
+    Map<String, BydTelemetry.Check> probe() {
+        Map<String, BydTelemetry.Check> checks = new LinkedHashMap<>();
+        BydSdk.Device ac = sdk.device(AC, AC_GET);
+        BydSdk.Device setting = sdk.device(SETTING, SETTING_GET);
+        recordCheck(checks, "AC.getAcStartState", ac.call("getAcStartState"));
+        recordCheck(checks, "AC.getTemprature(1)", ac.call("getTemprature", int.class, DRIVER));
+        recordCheck(checks, "AC.getTemperatureUnit", ac.call("getTemperatureUnit"));
+        recordCheck(checks, "Setting.getSeatHeatingState(1)", setting.call("getSeatHeatingState", int.class, DRIVER));
+        recordCheck(checks, "Setting.getSeatVentilatingState(1)", setting.call("getSeatVentilatingState", int.class, DRIVER));
+        recordCheck(checks, "Setting.getSeatHeatingState(2)", setting.call("getSeatHeatingState", int.class, PASSENGER));
+        recordCheck(checks, "Setting.getSeatVentilatingState(2)", setting.call("getSeatVentilatingState", int.class, PASSENGER));
+        return checks;
+    }
+
+    private static void recordCheck(Map<String, BydTelemetry.Check> checks,
+                                    String name, BydSdk.Reply reply) {
+        Double raw = reply.number();
+        BydSdk.State state = reply.state();
+        if (state == BydSdk.State.OK
+                && (raw == null || !Double.isFinite(raw) || raw < 0
+                        || raw == 65_535 || raw == 1_048_575)) {
+            state = BydSdk.State.NO_DATA;
+        }
+        checks.put(name, new BydTelemetry.Check(state, raw));
     }
 
     CommandResult setPower(boolean on) {
@@ -94,15 +182,39 @@ final class BydClimate {
         Reading current = temperature(ac);
         if (current.value() == null) return unavailable(current.state());
         TemperatureUnit unit = temperatureUnit(current.value());
-        Reading sdkUnit = readInt(ac.call("getTemperatureUnit"), 0, 1);
-        if (sdkUnit.value() == null) return unavailable(sdkUnit.state());
         int target = current.value() + step;
-        if ((sdkUnit.value() == 0) != (unit == TemperatureUnit.FAHRENHEIT)
-                || !unit.contains(target)) return CommandResult.FAILED;
+        if (unit == null || !unit.contains(target)) return CommandResult.FAILED;
+
+        BydSdk.Reply unitReply = ac.call("getTemperatureUnit");
+        if (unitReply.state() == BydSdk.State.DENIED) return CommandResult.DENIED;
+        int effectiveUnit = resolveTemperatureUnit(unitReply, unit);
+        if (effectiveUnit < 0) return CommandResult.FAILED;
 
         BydSdk.Reply reply = ac.write("setAcTemperature", FOUR_INTS,
-                DRIVER, target, TOUCH_CONTROL, sdkUnit.value());
+                DRIVER, target, TOUCH_CONTROL, effectiveUnit);
         return confirm(reply, () -> temperature(ac), target);
+    }
+
+    /**
+     * Resolve the OEM unit argument for {@code setAcTemperature}. Per BYD SDK semantics,
+     * {@code 0} is Fahrenheit and any non-zero value is Celsius. Preserve the reported
+     * non-zero code verbatim when it agrees with the live dial band; refuse on scale
+     * disagreement; fall back to the disjoint dial band when the unit getter is absent.
+     */
+    static int resolveTemperatureUnit(BydSdk.Reply unitReply, TemperatureUnit dialUnit) {
+        if (unitReply != null && unitReply.isOk()) {
+            double raw = unitReply.asDouble();
+            if (Double.isFinite(raw) && raw == Math.rint(raw)
+                    && raw >= 0 && raw < 65_535) {
+                int reported = (int) raw;
+                boolean reportedFahrenheit = reported == 0;
+                if (reportedFahrenheit != (dialUnit == TemperatureUnit.FAHRENHEIT)) {
+                    return -1;
+                }
+                return reported;
+            }
+        }
+        return dialUnit == TemperatureUnit.FAHRENHEIT ? 0 : 1;
     }
 
     CommandResult setSeat(int position, boolean heat, int level) {
@@ -116,6 +228,146 @@ final class BydClimate {
         String setter = heat ? "setSeatHeatingState" : "setSeatVentilatingState";
         BydSdk.Reply reply = setting.write(setter, TWO_INTS, position, level + 1);
         return confirm(reply, () -> seat(setting, position, heat), level);
+    }
+
+    CommandResult setWindLevel(int level) {
+        if (level < 1 || level > 7) return CommandResult.FAILED;
+        BydSdk.Device ac = sdk.device(AC, AC_GET);
+        Reading power = power(ac);
+        if (power.value() == null) return unavailable(power.state());
+        if (power.value() == 0) return CommandResult.UNAVAILABLE;
+
+        Reading current = windLevel(ac);
+        if (current.value() == null) return unavailable(current.state());
+        if (current.value() == level) return CommandResult.CONFIRMED;
+
+        BydSdk.Reply reply = ac.write("setAcWindLevel", TWO_INTS, TOUCH_CONTROL, level);
+        CommandResult result = confirm(reply, () -> windLevel(ac), level);
+        if (result == CommandResult.CONFIRMED || result == CommandResult.DENIED) return result;
+
+        int featureId = resolveAcFeatureId("AC_WIND_LEVEL_SET", FALLBACK_AC_WIND_LEVEL_SET);
+        BydSdk.Reply fallback = ac.write("set", THREE_INTS, AC_DEVICE_TYPE, featureId, level);
+        return confirm(fallback, () -> windLevel(ac), level);
+    }
+
+    CommandResult setWindMode(String mode) {
+        int target = encodeWindMode(mode);
+        if (target < 0) return CommandResult.FAILED;
+        BydSdk.Device ac = sdk.device(AC, AC_GET);
+        Reading power = power(ac);
+        if (power.value() == null) return unavailable(power.state());
+        if (power.value() == 0) return CommandResult.UNAVAILABLE;
+
+        Reading current = windMode(ac);
+        if (current.value() == null) return unavailable(current.state());
+        if (mode.equals(decodeWindMode(current.value()))) return CommandResult.CONFIRMED;
+
+        BydSdk.Reply reply = ac.write("setAcWindMode", TWO_INTS, TOUCH_CONTROL, target);
+        return confirmMatch(reply, () -> windMode(ac), value -> mode.equals(decodeWindMode(value)));
+    }
+
+    CommandResult setCycleMode(String mode) {
+        int target = encodeCycleMode(mode);
+        if (target < 0) return CommandResult.FAILED;
+        BydSdk.Device ac = sdk.device(AC, AC_GET);
+        Reading current = cycleMode(ac);
+        if (current.value() == null) return unavailable(current.state());
+        if (current.value() == target) return CommandResult.CONFIRMED;
+
+        BydSdk.Reply reply = ac.write("setAcCycleMode", TWO_INTS, TOUCH_CONTROL, target);
+        CommandResult result = confirm(reply, () -> cycleMode(ac), target);
+        if (result == CommandResult.CONFIRMED || result == CommandResult.DENIED) return result;
+
+        int featureId = resolveAcFeatureId("AC_CYCLE_MODE_SET", FALLBACK_AC_CYCLE_MODE_SET);
+        BydSdk.Reply fallback = ac.write("set", THREE_INTS, AC_DEVICE_TYPE, featureId, target);
+        return confirm(fallback, () -> cycleMode(ac), target);
+    }
+
+    CommandResult setDefrost(int area, boolean on) {
+        if (area != 1 && area != 2) return CommandResult.FAILED;
+        BydSdk.Device ac = sdk.device(AC, AC_GET);
+        if (area == 1) {
+            Reading power = power(ac);
+            if (power.value() == null) return unavailable(power.state());
+            if (power.value() == 0) return CommandResult.UNAVAILABLE;
+        }
+        int target = on ? 1 : 0;
+        Reading current = defrost(ac, area);
+        if (current.value() == null) return unavailable(current.state());
+        if (current.value() == target) return CommandResult.CONFIRMED;
+
+        BydSdk.Reply reply = ac.write("setAcDefrostState", THREE_INTS, TOUCH_CONTROL, area, target);
+        CommandResult result = confirm(reply, () -> defrost(ac, area), target);
+        if (result == CommandResult.CONFIRMED || result == CommandResult.DENIED) return result;
+
+        int featureId = area == 1
+                ? resolveAcFeatureId("AC_DEFROST_FRONT_SET", FALLBACK_AC_DEFROST_FRONT_SET)
+                : resolveAcFeatureId("AC_DEFROST_REAR_SET", FALLBACK_AC_DEFROST_REAR_SET);
+        BydSdk.Reply fallback = ac.write("set", THREE_INTS, AC_DEVICE_TYPE, featureId, target);
+        result = confirm(fallback, () -> defrost(ac, area), target);
+        if (result == CommandResult.CONFIRMED || result == CommandResult.DENIED) return result;
+
+        // Some BYD trims use toggle encoding (2) on the generic feature-id path.
+        BydSdk.Reply toggleFallback = ac.write("set", THREE_INTS, AC_DEVICE_TYPE, featureId, 2);
+        return confirm(toggleFallback, () -> defrost(ac, area), target);
+    }
+
+    CommandResult setSync(boolean synced) {
+        BydSdk.Device ac = sdk.device(AC, AC_GET);
+        Reading power = power(ac);
+        if (power.value() == null) return unavailable(power.state());
+        if (power.value() == 0) return CommandResult.UNAVAILABLE;
+
+        // OEM BYDAutoAcDevice: 0 = TOGETHER (SYNC on), 1 = SEPARATE (SYNC off).
+        int target = synced ? 0 : 1;
+        Reading current = syncMode(ac);
+        if (current.value() == null) return unavailable(current.state());
+        if (current.value() == target) return CommandResult.CONFIRMED;
+
+        BydSdk.Reply reply = ac.write("setAcTemperatureControlMode", TWO_INTS, TOUCH_CONTROL, target);
+        CommandResult result = confirm(reply, () -> syncMode(ac), target);
+        if (result == CommandResult.CONFIRMED || result == CommandResult.DENIED) return result;
+
+        BydSdk.Reply fallback = ac.write("setAcTemperatureControlMode", TWO_INTS, VOICE_CONTROL, target);
+        return confirm(fallback, () -> syncMode(ac), target);
+    }
+
+    static int resolveAcFeatureId(String fieldName, int fallback) {
+        String[] candidates = {
+                "android.hardware.bydauto.BYDAutoFeatureIds$Ac",
+                "android.hardware.bydauto.BYDAutoFeatureIds"
+        };
+        for (String cls : candidates) {
+            try {
+                Class<?> type = Class.forName(cls);
+                Field field = type.getField(fieldName);
+                int id = field.getInt(null);
+                if (id != 0) return id;
+            } catch (ReflectiveOperationException | LinkageError ignored) {
+                // Fall through to next candidate or verified fallback constant.
+            }
+        }
+        return fallback;
+    }
+
+    private static Reading windLevel(BydSdk.Device ac) {
+        return readInt(ac.call("getAcWindLevel"), 0, 7);
+    }
+
+    private static Reading windMode(BydSdk.Device ac) {
+        return readInt(ac.call("getAcWindMode"), 1, 5);
+    }
+
+    private static Reading cycleMode(BydSdk.Device ac) {
+        return readInt(ac.call("getAcCycleMode"), 0, 1);
+    }
+
+    private static Reading defrost(BydSdk.Device ac, int area) {
+        return readInt(ac.call("getAcDefrostState", int.class, area), 0, 1);
+    }
+
+    private static Reading syncMode(BydSdk.Device ac) {
+        return readInt(ac.call("getAcTemperatureControlMode"), 0, 1);
     }
 
     private static Reading power(BydSdk.Device ac) {
@@ -170,6 +422,11 @@ final class BydClimate {
     }
 
     private static CommandResult confirm(BydSdk.Reply write, Supplier<Reading> readback, int target) {
+        return confirmMatch(write, readback, value -> value == target);
+    }
+
+    private static CommandResult confirmMatch(BydSdk.Reply write, Supplier<Reading> readback,
+                                              IntPredicate matches) {
         switch (write.state()) {
             case DENIED, SDK_MISSING, METHOD_MISSING, NO_DATA -> { return unavailable(write.state()); }
             case OK -> {
@@ -183,7 +440,7 @@ final class BydClimate {
 
         for (int attempt = 0; attempt < 5; attempt++) {
             Reading actual = readback.get();
-            if (actual.value() != null && actual.value() == target) return CommandResult.CONFIRMED;
+            if (actual.value() != null && matches.test(actual.value())) return CommandResult.CONFIRMED;
             if (attempt == 4) break;
             try {
                 Thread.sleep(250);

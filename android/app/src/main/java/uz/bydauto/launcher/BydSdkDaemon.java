@@ -20,6 +20,15 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Standalone BYD SDK daemon, launched by {@link BydSdk}'s shell transport through the
@@ -41,6 +50,11 @@ public final class BydSdkDaemon {
     private static final String TAG = "BydSdkDaemon";
     private static final int IDLE_ACCEPT_TIMEOUT_MS = 120_000;
     private static final int CLIENT_READ_TIMEOUT_MS = 600_000;
+    private static final long HAL_CALL_TIMEOUT_MS = 4_000L;
+
+    private static final BoundedLane HAL_LANE = new BoundedLane("BydSdkHalCall");
+    private static volatile Looper daemonLooper;
+    private static volatile boolean running = true;
 
     private BydSdkDaemon() {}
 
@@ -60,7 +74,7 @@ public final class BydSdkDaemon {
         String packageName = args[2];
 
         bypassHiddenApi();
-        if (Looper.myLooper() == null) Looper.prepare();
+        prepareDaemonLooper();
         Context context = createAppContext(packageName);
         if (context == null) {
             System.err.println(TAG + ": could not create app context");
@@ -70,6 +84,7 @@ public final class BydSdkDaemon {
                 + ", uid=" + android.os.Process.myUid());
 
         BydSdk sdk = BydSdk.daemon(context);
+        running = true;
         Thread server = new Thread(() -> {
             try {
                 runServer(port, token, sdk);
@@ -82,8 +97,26 @@ public final class BydSdkDaemon {
         server.start();
 
         // Keep the main thread dispatching BYD callback messages while the socket
-        // server owns the blocking request loop.
-        Looper.loop();
+        // server owns the blocking request loop. Recover if an OEM callback throws.
+        while (running) {
+            try {
+                Looper.loop();
+                break;
+            } catch (Throwable failure) {
+                System.err.println(TAG + ": looper error (recovered): " + failure);
+            }
+        }
+    }
+
+    private static void prepareDaemonLooper() {
+        if (Looper.myLooper() == null) {
+            if (Looper.getMainLooper() == null) {
+                Looper.prepareMainLooper();
+            } else {
+                Looper.prepare();
+            }
+        }
+        daemonLooper = Looper.myLooper();
     }
 
     private static void runServer(int port, String token, BydSdk sdk) {
@@ -91,10 +124,13 @@ public final class BydSdkDaemon {
                 InetAddress.getByName("127.0.0.1"))) {
             server.setSoTimeout(IDLE_ACCEPT_TIMEOUT_MS);
             System.out.println(TAG + ": listening on 127.0.0.1:" + port);
-            while (true) {
+            while (running) {
                 try (Socket client = server.accept()) {
                     client.setSoTimeout(CLIENT_READ_TIMEOUT_MS);
-                    handle(client, sdk, token);
+                    if (handle(client, sdk, token)) {
+                        quitMainLooper();
+                        return;
+                    }
                 } catch (SocketTimeoutException idle) {
                     System.out.println(TAG + ": idle timeout");
                     quitMainLooper();
@@ -112,11 +148,22 @@ public final class BydSdkDaemon {
     }
 
     private static void quitMainLooper() {
-        Looper main = Looper.getMainLooper();
-        if (main != null) main.quitSafely();
+        running = false;
+        Looper looper = daemonLooper != null ? daemonLooper : Looper.getMainLooper();
+        if (looper != null && looper != Looper.getMainLooper()) {
+            try {
+                looper.quitSafely();
+                return;
+            } catch (IllegalStateException ignored) {
+                // Fall through to clean process exit.
+            }
+        }
+        // Main looper sets mQuitAllowed=false on Android; exit cleanly instead of throwing.
+        System.exit(0);
     }
 
-    private static void handle(Socket client, BydSdk sdk, String token) throws IOException {
+    /** Returns true if the client requested daemon shutdown. */
+    private static boolean handle(Socket client, BydSdk sdk, String token) throws IOException {
         BufferedReader reader = new BufferedReader(
                 new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
         PrintWriter writer = new PrintWriter(
@@ -125,38 +172,41 @@ public final class BydSdkDaemon {
         String line;
         while ((line = reader.readLine()) != null) {
             JSONObject response = new JSONObject();
+            boolean shutdownRequested = false;
             try {
                 JSONObject request = new JSONObject(line);
                 if (!token.equals(request.optString("token", ""))) {
                     response.put("error", "auth");
                     writer.println(response);
-                    return;
+                    return false;
                 }
                 switch (request.optString("op", "")) {
                     case "hello":
                         response.put("ok", true);
                         break;
                     case "probe": {
+                        String deviceName = request.optString("device", "");
                         String permission = request.isNull("permission")
                                 ? null : request.optString("permission", null);
-                        BydSdk.Device device = sdk.device(
-                                request.optString("device", ""), permission);
+                        BydSdk.Device device = HAL_LANE.call(
+                                () -> sdk.device(deviceName, permission), HAL_CALL_TIMEOUT_MS);
                         response.put("state", device.state().name());
                         break;
                     }
                     case "call": {
-                        BydSdk.Device device = sdk.device(
-                                request.optString("device", ""), null);
-                        if (!device.isAvailable()) {
-                            response.put("state", device.state().name());
-                            break;
-                        }
+                        String deviceName = request.optString("device", "");
+                        String methodName = request.optString("method", "");
                         Class<?>[] types = BydSdkWire.decodeTypes(
                                 request.optJSONArray("types"));
                         Object[] arguments = BydSdkWire.decodeArguments(
                                 request.optJSONArray("args"), types);
-                        BydSdk.Reply reply = device.call(
-                                request.optString("method", ""), types, arguments);
+                        BydSdk.Reply reply = HAL_LANE.call(() -> {
+                            BydSdk.Device device = sdk.device(deviceName, null);
+                            if (!device.isAvailable()) return new BydSdk.Reply(device.state());
+                            BydSdk.Reply result = device.call(methodName, types, arguments);
+                            if (result.deadBinder()) sdk.invalidate(deviceName);
+                            return result;
+                        }, HAL_CALL_TIMEOUT_MS);
                         response = BydSdkWire.encodeReply(reply);
                         break;
                     }
@@ -166,8 +216,8 @@ public final class BydSdkDaemon {
                         break;
                     case "shutdown":
                         response.put("ok", true);
-                        writer.println(response);
-                        return;
+                        shutdownRequested = true;
+                        break;
                     default:
                         response.put("error", "unknown op");
                         break;
@@ -182,7 +232,66 @@ public final class BydSdkDaemon {
                 }
             }
             writer.println(response);
-            if (writer.checkError()) return;
+            if (shutdownRequested) return true;
+            if (writer.checkError()) return false;
+        }
+        return false;
+    }
+
+    /**
+     * Single-thread bounded execution lane for HAL Binder calls. If a Binder call hangs,
+     * the server returns a timeout error instead of freezing, and subsequent calls fail
+     * fast until the wedged Binder thread unwinds (at most one thread is ever stranded).
+     */
+    static final class BoundedLane {
+        private final ThreadPoolExecutor executor;
+        private final AtomicBoolean stalled = new AtomicBoolean();
+
+        BoundedLane(String threadName) {
+            this.executor = new ThreadPoolExecutor(
+                    1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(1),
+                    runnable -> {
+                        Thread worker = new Thread(runnable, threadName);
+                        worker.setDaemon(true);
+                        return worker;
+                    },
+                    new ThreadPoolExecutor.AbortPolicy());
+        }
+
+        <T> T call(Callable<T> action, long timeoutMs) throws Exception {
+            if (stalled.get()) {
+                if (executor.getActiveCount() != 0) {
+                    throw new TimeoutException("hal call lane stalled");
+                }
+                stalled.set(false);
+            }
+            final Future<T> future;
+            try {
+                future = executor.submit(action);
+            } catch (RejectedExecutionException busy) {
+                throw new TimeoutException("hal call lane busy");
+            }
+            try {
+                T result = future.get(timeoutMs, TimeUnit.MILLISECONDS);
+                stalled.set(false);
+                return result;
+            } catch (TimeoutException timeout) {
+                future.cancel(true);
+                if (future instanceof Runnable runnable) executor.remove(runnable);
+                stalled.set(true);
+                throw timeout;
+            } catch (ExecutionException failed) {
+                stalled.set(false);
+                Throwable cause = failed.getCause();
+                if (cause instanceof Exception exception) throw exception;
+                if (cause instanceof Error error) throw error;
+                throw new RuntimeException(cause);
+            } catch (InterruptedException interrupted) {
+                future.cancel(true);
+                if (future instanceof Runnable runnable) executor.remove(runnable);
+                Thread.currentThread().interrupt();
+                throw interrupted;
+            }
         }
     }
 
@@ -209,25 +318,58 @@ public final class BydSdkDaemon {
     }
 
     private static Context createAppContext(String packageName) {
+        Context systemContext = null;
         try {
             Class<?> activityThreadClass = Class.forName("android.app.ActivityThread");
             Object activityThread = resolveActivityThread(activityThreadClass);
-            if (activityThread == null) {
+            if (activityThread != null) {
+                try {
+                    Method getSystemContext = activityThreadClass.getMethod("getSystemContext");
+                    systemContext = (Context) getSystemContext.invoke(activityThread);
+                } catch (Exception failure) {
+                    System.err.println(TAG + ": getSystemContext failed: " + failure);
+                }
+            } else {
                 System.err.println(TAG + ": ActivityThread unavailable");
-                return null;
             }
-            Method getSystemContext = activityThreadClass.getMethod("getSystemContext");
-            Context systemContext = (Context) getSystemContext.invoke(activityThread);
+            if (systemContext == null) {
+                systemContext = createFallbackSystemContext(activityThreadClass, activityThread);
+            }
             if (systemContext == null) {
                 System.err.println(TAG + ": system context unavailable");
                 return null;
             }
-            return systemContext.createPackageContext(packageName,
-                    Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
+            try {
+                Context packageContext = systemContext.createPackageContext(packageName,
+                        Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
+                if (packageContext != null) return packageContext;
+            } catch (Exception failure) {
+                System.err.println(TAG + ": createPackageContext failed, using systemContext: " + failure);
+            }
+            return systemContext;
         } catch (Exception failure) {
             System.err.println(TAG + ": createAppContext failed: " + failure);
-            return null;
+            return systemContext;
         }
+    }
+
+    private static Context createFallbackSystemContext(Class<?> activityThreadClass,
+                                                       Object activityThread) {
+        try {
+            Class<?> contextImpl = Class.forName("android.app.ContextImpl");
+            Method createSystemContext = contextImpl.getDeclaredMethod(
+                    "createSystemContext", activityThreadClass);
+            createSystemContext.setAccessible(true);
+            Object created = createSystemContext.invoke(null, activityThread);
+            if (created instanceof Context context) return context;
+            if (activityThread != null) {
+                created = createSystemContext.invoke(null, (Object) null);
+                if (created instanceof Context context) return context;
+            }
+        } catch (Exception failure) {
+            System.err.println(TAG + ": ContextImpl.createSystemContext failed: " + failure);
+        }
+        return null;
     }
 
     private static Object resolveActivityThread(Class<?> activityThreadClass) {

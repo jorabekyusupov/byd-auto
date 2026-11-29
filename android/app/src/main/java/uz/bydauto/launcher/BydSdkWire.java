@@ -49,8 +49,15 @@ final class BydSdkWire {
 
     static JSONObject encodeReply(BydSdk.Reply reply) throws JSONException {
         JSONObject object = new JSONObject();
-        object.put("state", reply.state().name());
-        object.put("value", encodeValue(reply.value()));
+        Object encoded = encodeValue(reply.value());
+        BydSdk.State state = reply.state();
+        if (state == BydSdk.State.OK && reply.value() != null && encoded == JSONObject.NULL) {
+            // A non-finite numeric return (NaN/Infinity) carries no usable reading.
+            state = BydSdk.State.NO_DATA;
+        }
+        object.put("state", state.name());
+        object.put("value", encoded);
+        if (reply.deadBinder()) object.put("deadBinder", true);
         return object;
     }
 
@@ -85,11 +92,17 @@ final class BydSdkWire {
                 value = String.valueOf(raw);
             }
         }
-        return new BydSdk.Reply(state, value);
+        return new BydSdk.Reply(state, value, object.optBoolean("deadBinder", false));
     }
 
     static Object encodeValue(Object value) throws JSONException {
         if (value == null) return JSONObject.NULL;
+        if (value instanceof Double number) {
+            return Double.isFinite(number) ? number : JSONObject.NULL;
+        }
+        if (value instanceof Float number) {
+            return Float.isFinite(number) ? number : JSONObject.NULL;
+        }
         if (value instanceof Number || value instanceof Boolean || value instanceof String) {
             return value;
         }
@@ -106,12 +119,12 @@ final class BydSdkWire {
         }
         if (value instanceof double[] values) {
             JSONArray array = new JSONArray();
-            for (double item : values) array.put(item);
+            for (double item : values) array.put(Double.isFinite(item) ? item : JSONObject.NULL);
             return array;
         }
         if (value instanceof float[] values) {
             JSONArray array = new JSONArray();
-            for (float item : values) array.put(item);
+            for (float item : values) array.put(Float.isFinite(item) ? item : JSONObject.NULL);
             return array;
         }
         if (value instanceof boolean[] values) {
@@ -123,7 +136,8 @@ final class BydSdkWire {
             return "base64:" + Base64.getEncoder().encodeToString(values);
         }
         Double number = BydSdk.asNumber(value);
-        return number != null ? number : String.valueOf(value);
+        if (number != null) return Double.isFinite(number) ? number : JSONObject.NULL;
+        return String.valueOf(value);
     }
 
     static String typeName(Class<?> type) {
@@ -252,7 +266,9 @@ final class BydSdkWire {
 
     private static double[] decodeArray(JSONArray array) {
         double[] values = new double[array.length()];
-        for (int i = 0; i < values.length; i++) values[i] = number(array.opt(i));
+        for (int i = 0; i < values.length; i++) {
+            values[i] = array.isNull(i) ? Double.NaN : number(array.opt(i));
+        }
         return values;
     }
 }

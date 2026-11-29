@@ -49,7 +49,18 @@ final class LauncherAssets extends WebViewClient {
                 }
             }
         }
+        if ("GET".equals(request.getMethod()) && "https".equals(uri.getScheme()) && isAllowedMapTileHost(uri.getAuthority())) {
+            // Allow live map tiles through WebView's native HTTPS stack and cache.
+            return null;
+        }
         return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found",
                 Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
+    }
+
+    private static boolean isAllowedMapTileHost(String authority) {
+        if (authority == null) return false;
+        return authority.endsWith(".basemaps.cartocdn.com")
+                || authority.equals("tile.openstreetmap.org")
+                || authority.endsWith(".tile.openstreetmap.org");
     }
 }

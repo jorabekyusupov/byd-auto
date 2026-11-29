@@ -7,6 +7,12 @@
     <string name="diauto_unavailable">DiAuto o‘rnatilmagan yoki o‘chirilgan. DiAuto’ni yoqing va Android Auto’ni qayta bosing.</string>
     <string name="diauto_failed">DiAuto’ni ochib bo‘lmadi. DiAuto’ni BYD ilovalari ro‘yxatidan tekshiring.</string>
     <string name="home_failed">BYD bosh ekranini ochib bo‘lmadi. Tizimning Home tugmasidan foydalaning.</string>
+    <string name="music_unavailable">Yandex Music o‘rnatilmagan. Uni DiLink’ga o‘rnating yoki faol media ilovani ishga tushiring.</string>
+    <string name="music_failed">Musiqa ilovasini ochib bo‘lmadi.</string>
+    <string name="map_unavailable">Yandex Navigator yoki Yandex Maps o‘rnatilmagan.</string>
+    <string name="map_failed">Xarita ilovasini ochib bo‘lmadi.</string>
+    <string name="app_launch_failed">Tanlangan ilovani ochib bo‘lmadi.</string>
+    <string name="media_listener_label">BYD Launcher media ma’lumotlari</string>
     <string name="adb_title">ADB diagnostikasi</string>
     <string name="adb_intro">Launcher mahalliy ADB xizmati va BYD SDK qiymatlarini tekshiradi. Android tasdiqlash oynasini ko‘rsatsa, Launcher kalitiga ruxsat bering.</string>
     <string name="adb_start">Tekshirish</string>
@@ -21,7 +27,7 @@
     <string name="adb_uid">ADB jarayoni UID: %1$s</string>
     <string name="adb_service">autoservice: %1$s</string>
     <string name="adb_incomplete">Qurilma tekshiruvi to‘liq javob qaytarmadi.</string>
-    <string name="adb_access">%1$s SDK: %2$s · Ruxsat turi: %3$s\nLauncher: %4$s · ADB shell paketi: %5$s</string>
+    <string name="adb_access">%1$s SDK: %2$s · Ruxsat turi: %3$s\nOS imzo ruxsati: Launcher %4$s · shell %5$s</string>
     <string name="adb_present">bor</string>
     <string name="adb_missing">topilmadi</string>
     <string name="adb_declared">e’lon qilingan</string>
@@ -39,8 +45,14 @@
     <string name="adb_metric_range">Qolgan masofa</string>
     <string name="adb_metric_energy">Qolgan energiya</string>
     <string name="adb_metric_capacity">Taxminiy to‘liq sig‘im</string>
+    <string name="adb_metric_nominal">Nominal sig‘im (Song Plus EV)</string>
+    <string name="adb_metric_est_soh">Hisoblangan SOH</string>
     <string name="adb_metric_soh">BYD SOH</string>
+    <string name="adb_metric_oem_capacity">BYD SOH bo‘yicha sig‘im</string>
+    <string name="adb_metric_ah">Zavod sig‘im registri</string>
     <string name="adb_metric_odo">ODO</string>
+    <string name="adb_metric_odo_exact">Aniq ODO (0,1 km)</string>
+    <string name="adb_metric_maintenance">TO (texnik xizmat)</string>
     <string name="adb_metric_trip1">Trip 1</string>
     <string name="adb_metric_trip2">Trip 2</string>
     <string name="adb_sdk_denied">ruxsat yo‘q</string>
@@ -48,4 +60,10 @@
     <string name="adb_method_missing">metod topilmadi</string>
     <string name="adb_value_unavailable">qiymat mavjud emas</string>
     <string name="adb_sdk_error">o‘qish xatosi</string>
+    <string name="adb_copy">Nusxalash</string>
+    <string name="adb_copied">Hisobot nusxalandi</string>
+    <string name="adb_probe_header">Kengaytirilgan BYD SDK auditi (1-bosqich · read-only)</string>
+    <string name="adb_probe_setters">Topilgan setter metodlari (chaqirilmadi)</string>
+    <string name="adb_probe_setters_none">Bu qurilmada BYD SDK setter klasslari topilmadi.</string>
+    <string name="adb_saved_file">Faylga saqlandi: %1$s</string>
 </resources>

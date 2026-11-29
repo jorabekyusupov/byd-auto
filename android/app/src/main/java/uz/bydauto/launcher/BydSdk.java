@@ -25,13 +25,17 @@ import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -55,7 +59,9 @@ import java.util.zip.ZipFile;
  * <p>When the local process is still denied, the same device is resolved in a
  * {@code UID 2000} daemon launched through the on-device ADB bridge. That is the
  * Panoptes-compatible path: the daemon owns a permissive Context and the app talks to
- * it over an authenticated loopback socket. The direct transport is tried for each call.
+ * it over an authenticated loopback socket. Once a method succeeds via the shell
+ * transport after a local miss or denial, that method stays on the shell transport for
+ * a short sticky window and falls back to direct if the daemon becomes unreachable.
  *
  * <p><b>Scope:</b> this does not change the app UID or grant OS permissions. If a
  * particular HAL re-checks the caller UID in its own process, even the shell daemon
@@ -64,15 +70,21 @@ import java.util.zip.ZipFile;
 final class BydSdk {
     private static final String TAG = "BydSdk";
     private static final Class<?>[] NO_PARAMETERS = new Class<?>[0];
+    private static final long SHELL_STICKY_MS = 60_000L;
     private static final Map<String, Method> METHODS = new ConcurrentHashMap<>();
+    private static final Set<String> MISSING_METHODS = ConcurrentHashMap.newKeySet();
 
     /** Result of an SDK device/method probe. */
     enum State { OK, DENIED, SDK_MISSING, METHOD_MISSING, NO_DATA, ERROR, OUTCOME_UNKNOWN }
 
     /** One reflected SDK call. {@code value} is the raw return value when state is OK. */
-    record Reply(State state, Object value) {
+    record Reply(State state, Object value, boolean deadBinder) {
         Reply(State state) {
-            this(state, null);
+            this(state, null, false);
+        }
+
+        Reply(State state, Object value) {
+            this(state, value, false);
         }
 
         boolean isOk() {
@@ -153,24 +165,42 @@ final class BydSdk {
         }
     }
 
+    interface ShellClient {
+        String status();
+        Reply probe(String className, String permission);
+        Reply call(String className, String method, Class<?>[] parameterTypes,
+                   Object[] arguments, boolean write);
+        void invalidate(String className);
+    }
+
     @SuppressLint("StaticFieldLeak")
     private static volatile BydSdk instance;
 
     private final Context baseContext;
     private final Context context;
     private final DirectTransport direct;
-    private final ShellTransport shell;
+    private final ShellClient shell;
     private final Map<String, Device> devices = new ConcurrentHashMap<>();
+    private final Map<String, Long> shellPreferredUntil = new ConcurrentHashMap<>();
     private volatile String lastTransport = "direct";
 
     private BydSdk(Context context, boolean useApplicationContext, boolean allowShell) {
+        this(context, useApplicationContext, null, allowShell);
+    }
+
+    BydSdk(Context context, boolean useApplicationContext, ShellClient customShell) {
+        this(context, useApplicationContext, customShell, false);
+    }
+
+    private BydSdk(Context context, boolean useApplicationContext,
+                   ShellClient customShell, boolean allowShell) {
         Context raw = context instanceof BydPermissionContext
                 ? ((ContextWrapper) context).getBaseContext() : context;
         Context application = useApplicationContext ? raw.getApplicationContext() : null;
         this.baseContext = application != null ? application : raw;
         this.context = new BydPermissionContext(this.baseContext);
         this.direct = new DirectTransport(this);
-        this.shell = allowShell ? new ShellTransport(this) : null;
+        this.shell = customShell != null ? customShell : (allowShell ? new ShellTransport(this) : null);
     }
 
     static BydSdk get(Context context) {
@@ -223,7 +253,15 @@ final class BydSdk {
     private Class<?> loadClass(String className) throws ClassNotFoundException {
         ClassLoader loader = baseContext.getClassLoader();
         if (loader == null) loader = BydSdk.class.getClassLoader();
-        return Class.forName(className, false, loader);
+        try {
+            return Class.forName(className, false, loader);
+        } catch (ClassNotFoundException first) {
+            ClassLoader fallback = BydSdk.class.getClassLoader();
+            if (fallback != null && fallback != loader) {
+                return Class.forName(className, false, fallback);
+            }
+            throw first;
+        }
     }
 
     /**
@@ -260,6 +298,21 @@ final class BydSdk {
 
     private Reply call(Device device, String method, Class<?>[] parameterTypes, Object[] arguments,
                        boolean write) {
+        String callKey = device.className + '#' + method;
+        long now = monotonicMillis();
+        if (shell != null && isShellPreferred(callKey, now)) {
+            Reply shellReply = shell.call(device.className, method, parameterTypes, arguments, write);
+            if (shellReply != null && shellReply.state != State.ERROR) {
+                if (shellReply.state != State.OUTCOME_UNKNOWN) {
+                    shellPreferredUntil.put(callKey, now + SHELL_STICKY_MS);
+                }
+                lastTransport = "shell";
+                return shellReply;
+            }
+            shellPreferredUntil.remove(callKey);
+            // Fall through to direct when the daemon is unreachable or errored.
+        }
+
         lastTransport = "direct";
         Reply receiver = direct.probe(device.className, device.permission);
         Reply reply = receiver.isOk() ? invoke(receiver.value(), method, parameterTypes, arguments) : receiver;
@@ -271,13 +324,32 @@ final class BydSdk {
             if (shellReply != null && useShellReply(reply, shellReply)) {
                 lastTransport = "shell";
                 result = shellReply;
+                if (shellReply.isOk() || shellReply.state == State.NO_DATA) {
+                    shellPreferredUntil.put(callKey, now + SHELL_STICKY_MS);
+                }
             }
         }
-        if (result.state == State.ERROR) {
-            // The cached handle may point at a dead binder; force a fresh probe.
+        if (result.deadBinder()) {
+            // The cached handle points at a dead binder; force a fresh probe.
             invalidate(device.className);
         }
         return result;
+    }
+
+    private boolean isShellPreferred(String callKey, long now) {
+        Long until = shellPreferredUntil.get(callKey);
+        if (until == null) return false;
+        if (now < until) return true;
+        shellPreferredUntil.remove(callKey, until);
+        return false;
+    }
+
+    private static long monotonicMillis() {
+        try {
+            return SystemClock.elapsedRealtime();
+        } catch (RuntimeException | LinkageError unmocked) {
+            return System.nanoTime() / 1_000_000L;
+        }
     }
 
     private static boolean useShellReply(Reply directReply, Reply shellReply) {
@@ -289,6 +361,8 @@ final class BydSdk {
     void invalidate(String className) {
         if (className == null) return;
         devices.remove(className);
+        String prefix = className + '#';
+        shellPreferredUntil.keySet().removeIf(key -> key.startsWith(prefix));
         direct.invalidate(className);
         if (shell != null) shell.invalidate(className);
     }
@@ -303,12 +377,24 @@ final class BydSdk {
             return method.getReturnType() == void.class ? new Reply(State.OK) : returned(value);
         } catch (InvocationTargetException failure) {
             Throwable cause = failure.getCause() != null ? failure.getCause() : failure;
-            return new Reply(cause instanceof SecurityException ? State.DENIED : State.ERROR);
+            if (cause instanceof SecurityException) return new Reply(State.DENIED);
+            return new Reply(State.ERROR, null, isBinderDeath(cause));
         } catch (SecurityException denied) {
             return new Reply(State.DENIED);
         } catch (ReflectiveOperationException | LinkageError | RuntimeException failure) {
-            return new Reply(State.ERROR);
+            return new Reply(State.ERROR, null, isBinderDeath(failure));
         }
+    }
+
+    static boolean isBinderDeath(Throwable failure) {
+        Throwable current = failure;
+        for (int depth = 0; current != null && depth < 16; depth++, current = current.getCause()) {
+            String name = current.getClass().getSimpleName();
+            if ("DeadObjectException".equals(name) || "DeadSystemException".equals(name)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Method findMethod(Class<?> type, String name, Class<?>[] parameterTypes) {
@@ -316,11 +402,14 @@ final class BydSdk {
         String key = type.getName() + '#' + name + Arrays.toString(parameters);
         Method cached = METHODS.get(key);
         if (cached != null) return cached;
+        if (MISSING_METHODS.contains(key)) return null;
 
         Method found = null;
+        boolean definitiveMiss = false;
         try {
             found = type.getMethod(name, parameters);
         } catch (NoSuchMethodException publicMiss) {
+            definitiveMiss = true;
             for (Class<?> current = type; current != null && found == null;
                  current = current.getSuperclass()) {
                 try {
@@ -330,13 +419,18 @@ final class BydSdk {
                     // Continue with the superclass.
                 } catch (RuntimeException inaccessible) {
                     found = null;
+                    definitiveMiss = false;
                     break;
                 }
             }
         } catch (SecurityException denied) {
             found = null;
         }
-        if (found != null) METHODS.put(key, found);
+        if (found != null) {
+            METHODS.put(key, found);
+        } else if (definitiveMiss) {
+            MISSING_METHODS.add(key);
+        }
         return found;
     }
 
@@ -367,36 +461,52 @@ final class BydSdk {
     }
 
     /**
-     * Normalize a BYD return value. Some SDK calls return an event object with a public
-     * {@code intValue}/{@code doubleValue} field instead of a plain Number.
+     * Normalize a BYD return value. Some SDK calls return an event object
+     * ({@code BYDAutoEventValue}) that declares independent {@code doubleValue},
+     * {@code intValue}, {@code longValue}, and {@code floatValue} fields, where the HAL
+     * populates only the field matching the requested primitive width and leaves the others
+     * at {@code 0}. Scan all candidate fields/getters so a default {@code doubleValue == 0.0}
+     * never hides a populated {@code intValue}.
      */
     static Double asNumber(Object value) {
         if (value instanceof Number number) return number.doubleValue();
         if (value == null) return null;
 
-        for (String name : new String[]{"doubleValue", "intValue", "longValue", "floatValue"}) {
+        String[] names = {"doubleValue", "intValue", "longValue", "floatValue"};
+        Double fallback = null;
+        for (String name : names) {
             try {
                 Field field = value.getClass().getField(name);
                 Object raw = field.get(value);
-                if (raw instanceof Number number) return number.doubleValue();
+                if (raw instanceof Number number) {
+                    double candidate = number.doubleValue();
+                    if (Double.isFinite(candidate) && candidate != 0.0) return candidate;
+                    if (fallback == null) fallback = candidate;
+                }
             } catch (NoSuchFieldException absent) {
                 // Try the next field name.
             } catch (ReflectiveOperationException | RuntimeException failure) {
                 // An inaccessible field must not hide a usable intValue field.
             }
         }
-        for (String name : new String[]{"doubleValue", "intValue", "longValue", "floatValue"}) {
+        if (fallback != null) return fallback;
+
+        for (String name : names) {
             try {
                 Method method = value.getClass().getMethod(name);
                 Object raw = method.invoke(value);
-                if (raw instanceof Number number) return number.doubleValue();
+                if (raw instanceof Number number) {
+                    double candidate = number.doubleValue();
+                    if (Double.isFinite(candidate) && candidate != 0.0) return candidate;
+                    if (fallback == null) fallback = candidate;
+                }
             } catch (NoSuchMethodException absent) {
                 // Try the next method name.
             } catch (ReflectiveOperationException | RuntimeException failure) {
                 // An inaccessible method must not hide a usable intValue method.
             }
         }
-        return null;
+        return fallback;
     }
 
     /**
@@ -537,12 +647,13 @@ final class BydSdk {
      * UID 2000 daemon transport. The socket is bound to loopback and every request
      * carries a per-process random token; the daemon exposes only {@code probe}/{@code call}.
      */
-    private static final class ShellTransport {
+    static final class ShellTransport implements ShellClient {
         private static final int BASE_PORT = 19979;
         private static final int PORT_TRIES = 3;
         private static final long RETRY_MS = 30_000L;
         private static final long CONNECT_TIMEOUT_MS = 1_500L;
         private static final String DAEMON_CLASS = "uz.bydauto.launcher.BydSdkDaemon";
+        private static final String TMP_DEX_DIR = "/data/local/tmp/byd_sdk_daemon";
 
         private final BydSdk owner;
         private final String token;
@@ -559,12 +670,14 @@ final class BydSdk {
             this.token = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
         }
 
-        synchronized String status() {
+        @Override
+        public synchronized String status() {
             if (socket != null && !socket.isClosed()) return "connected";
             return "off" + (lastError.isEmpty() ? "" : ": " + lastError);
         }
 
-        synchronized Reply probe(String className, String permission) {
+        @Override
+        public synchronized Reply probe(String className, String permission) {
             if (!ensureLocked()) return new Reply(State.ERROR);
             try {
                 JSONObject request = new JSONObject();
@@ -586,8 +699,9 @@ final class BydSdk {
         }
 
         /** Null means the daemon could not be reached, or a read could not be recovered. */
-        synchronized Reply call(String className, String method, Class<?>[] parameterTypes,
-                                Object[] arguments, boolean write) {
+        @Override
+        public synchronized Reply call(String className, String method, Class<?>[] parameterTypes,
+                                       Object[] arguments, boolean write) {
             JSONObject request = new JSONObject();
             try {
                 request.put("token", token);
@@ -620,7 +734,8 @@ final class BydSdk {
             }
         }
 
-        synchronized void invalidate(String className) {
+        @Override
+        public synchronized void invalidate(String className) {
             if (socket == null || socket.isClosed()) return;
             try {
                 JSONObject request = new JSONObject();
@@ -643,7 +758,7 @@ final class BydSdk {
 
         private boolean ensureLocked() {
             if (socket != null && !socket.isClosed()) return true;
-            long now = SystemClock.elapsedRealtime();
+            long now = monotonicMillis();
             if (now < nextAttemptAt) return false;
 
             try {
@@ -658,8 +773,9 @@ final class BydSdk {
 
                 // A previous app process may still own these ports for up to two minutes.
                 killOldDaemonsLocked();
+                String classpath = prepareClasspathLocked();
                 for (int candidate = BASE_PORT; candidate < BASE_PORT + PORT_TRIES; candidate++) {
-                    if (!launchLocked(candidate)) {
+                    if (!launchLocked(classpath, candidate)) {
                         // ADB itself is unavailable; another port will not change that.
                         if (lastError.startsWith("adb ")) break;
                         continue;
@@ -679,34 +795,50 @@ final class BydSdk {
         }
 
         private void killOldDaemonsLocked() {
-            String command = "for p in $(ps -A -o PID,ARGS | grep ' byd_sdk_daemon$' "
-                    + "| awk '{print $1}'); do kill -9 $p 2>/dev/null; done; "
-                    + "sleep 1; true";
+            String command = "KILLED=0; for p in $(ps -A -o PID,ARGS | grep ' byd_sdk_daemon$' "
+                    + "| grep -v grep | awk '{print $1}'); do kill -9 $p 2>/dev/null && KILLED=1; done; "
+                    + "[ $KILLED -eq 1 ] && sleep 1; true";
             LoopbackAdb.exec(command);
         }
 
-        private boolean launchLocked(int candidate) {
-            String classpath = owner.baseContext.getPackageCodePath();
-            List<File> dexFiles = extractDaemonDex(owner.baseContext);
+        private String prepareClasspathLocked() {
+            String apkPath = owner.baseContext.getPackageCodePath();
+            StringBuilder classpath = new StringBuilder(apkPath);
+            File external = owner.baseContext.getExternalFilesDir(null);
+            if (external == null) return classpath.toString();
+            File apkFile = new File(apkPath);
+            String stamp = apkStamp(apkFile);
+            List<File> dexFiles = extractDaemonDex(apkFile, new File(external, "byd-sdk-daemon"));
             if (dexFiles != null && !dexFiles.isEmpty()) {
-                String tmp = copyDexToTmp(dexFiles);
+                String tmp = copyDexToTmp(dexFiles, stamp);
                 for (File dex : dexFiles) {
-                    classpath += ":" + (tmp != null
+                    classpath.append(':').append(tmp != null
                             ? tmp + "/" + dex.getName()
                             : dex.getAbsolutePath());
                 }
             }
-            String command = "CLASSPATH=" + shellQuote(classpath)
-                    + " app_process /system/bin --nice-name=byd_sdk_daemon "
-                    + DAEMON_CLASS + " " + candidate + " " + token + " "
-                    + shellQuote(owner.baseContext.getPackageName())
-                    + " >/data/local/tmp/byd_sdk_daemon.log 2>&1 </dev/null &";
+            return classpath.toString();
+        }
+
+        private boolean launchLocked(String classpath, int candidate) {
+            String command = buildLaunchCommand(
+                    classpath, candidate, token, owner.baseContext.getPackageName());
             LoopbackAdb.Result result = LoopbackAdb.exec(command);
             if (result.status() != LoopbackAdb.Status.CONNECTED) {
-                lastError = "adb " + result.status().name().toLowerCase();
+                lastError = "adb " + result.status().name().toLowerCase(Locale.ROOT);
                 return false;
             }
             return true;
+        }
+
+        static String buildLaunchCommand(String classpath, int candidate,
+                                         String token, String packageName) {
+            return "if command -v nohup >/dev/null 2>&1; then NOHUP=nohup; else NOHUP=''; fi; "
+                    + "CLASSPATH=" + shellQuote(classpath)
+                    + " $NOHUP app_process /system/bin --nice-name=byd_sdk_daemon "
+                    + DAEMON_CLASS + " " + candidate + " " + token + " "
+                    + shellQuote(packageName)
+                    + " >/data/local/tmp/byd_sdk_daemon.log 2>&1 </dev/null &";
         }
 
         /**
@@ -715,37 +847,66 @@ final class BydSdk {
          * app-specific external directory. Returns null when the copy cannot be
          * verified; the caller then falls back to the external paths.
          */
-        private static String copyDexToTmp(List<File> dexFiles) {
-            StringBuilder command = new StringBuilder("mkdir -p /data/local/tmp/byd_sdk_daemon && ");
-            for (File dex : dexFiles) {
-                command.append("cp ").append(shellQuote(dex.getAbsolutePath()))
-                        .append(" /data/local/tmp/byd_sdk_daemon/")
-                        .append(dex.getName()).append(" && ");
-            }
-            command.append("chmod 644 /data/local/tmp/byd_sdk_daemon/*.dex ");
-            command.append("&& echo BYD_DEX_OK");
-            LoopbackAdb.Result result = LoopbackAdb.exec(command.toString());
+        private static String copyDexToTmp(List<File> dexFiles, String stamp) {
+            LoopbackAdb.Result result = LoopbackAdb.exec(buildCopyDexCommand(dexFiles, stamp));
             if (result.status() == LoopbackAdb.Status.CONNECTED
                     && result.details().contains("BYD_DEX_OK")) {
-                return "/data/local/tmp/byd_sdk_daemon";
+                return TMP_DEX_DIR;
             }
             return null;
         }
 
+        static String buildCopyDexCommand(List<File> dexFiles, String stamp) {
+            StringBuilder copy = new StringBuilder();
+            copy.append("rm -rf ").append(TMP_DEX_DIR)
+                    .append(" && mkdir -p ").append(TMP_DEX_DIR).append(" && ");
+            for (File dex : dexFiles) {
+                copy.append("cp ").append(shellQuote(dex.getAbsolutePath()))
+                        .append(' ').append(TMP_DEX_DIR).append('/')
+                        .append(dex.getName()).append(" && ");
+            }
+            copy.append("chmod 644 ").append(TMP_DEX_DIR).append("/*.dex")
+                    .append(" && printf '%s' ").append(shellQuote(stamp))
+                    .append(" > ").append(TMP_DEX_DIR).append("/.stamp")
+                    .append(" && echo BYD_DEX_OK");
+
+            return "if [ \"$(cat " + TMP_DEX_DIR + "/.stamp 2>/dev/null)\" = " + shellQuote(stamp)
+                    + " ] && ls " + TMP_DEX_DIR + "/classes*.dex >/dev/null 2>&1; "
+                    + "then echo BYD_DEX_OK; else " + copy + "; fi";
+        }
+
+        static String apkStamp(File apkFile) {
+            return apkFile.length() + "-" + apkFile.lastModified();
+        }
+
         /**
          * app_process may only open the primary classes.dex from an APK. Extract every
-         * classes*.dex to the app's external files directory; the shell copy in
-         * {@link #copyDexToTmp(List)} moves them somewhere the daemon can always read.
+         * classes*.dex to the app's external files directory, skipping re-extraction when
+         * the cached {@code .stamp} matches the current APK size and mtime.
          */
         @SuppressLint("SetWorldReadable")
-        private static List<File> extractDaemonDex(Context context) {
-            File external = context.getExternalFilesDir(null);
-            if (external == null) return null;
-            File directory = new File(external, "byd-sdk-daemon");
+        static List<File> extractDaemonDex(File apkFile, File directory) {
+            if (apkFile == null || directory == null) return null;
             if (!directory.isDirectory() && !directory.mkdirs()) return null;
 
+            String stamp = apkStamp(apkFile);
+            File stampFile = new File(directory, ".stamp");
+            List<File> cached = readCachedDex(directory, stampFile, stamp);
+            if (cached != null) return cached;
+
+            File[] existing = directory.listFiles();
+            if (existing != null) {
+                for (File old : existing) {
+                    String name = old.getName();
+                    if ((name.startsWith("classes") && name.endsWith(".dex")) || ".stamp".equals(name)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        old.delete();
+                    }
+                }
+            }
+
             List<File> files = new ArrayList<>();
-            try (ZipFile zip = new ZipFile(context.getPackageCodePath())) {
+            try (ZipFile zip = new ZipFile(apkFile)) {
                 Enumeration<? extends ZipEntry> entries = zip.entries();
                 while (entries.hasMoreElements()) {
                     ZipEntry entry = entries.nextElement();
@@ -771,7 +932,37 @@ final class BydSdk {
                 Log.d(TAG, "daemon dex extraction failed: " + failure);
                 return null;
             }
-            return files.isEmpty() ? null : files;
+            if (files.isEmpty()) return null;
+            files.sort(Comparator.comparing(File::getName));
+            try {
+                Files.write(stampFile.toPath(), stamp.getBytes(StandardCharsets.UTF_8));
+            } catch (IOException ignored) {
+                // Next launch will simply re-extract.
+            }
+            return files;
+        }
+
+        private static List<File> readCachedDex(File directory, File stampFile, String expectedStamp) {
+            if (!stampFile.isFile()) return null;
+            try {
+                String current = new String(
+                        Files.readAllBytes(stampFile.toPath()), StandardCharsets.UTF_8).trim();
+                if (!expectedStamp.equals(current)) return null;
+            } catch (IOException unreadable) {
+                return null;
+            }
+            File[] children = directory.listFiles();
+            if (children == null) return null;
+            List<File> files = new ArrayList<>();
+            for (File child : children) {
+                String name = child.getName();
+                if (child.isFile() && name.startsWith("classes") && name.endsWith(".dex")) {
+                    files.add(child);
+                }
+            }
+            if (files.isEmpty()) return null;
+            files.sort(Comparator.comparing(File::getName));
+            return files;
         }
 
         private boolean connectLocked(int candidate, int attempts) {

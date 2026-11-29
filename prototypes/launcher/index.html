@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0e1318">
+  <meta name="theme-color" content="#0e1419">
   <title>Bosh ekran · BYD Launcher</title>
   <script>if (window.BydLauncher) document.documentElement.dataset.vehicleSource = "native";</script>
   <link rel="stylesheet" href="launcher.css">
@@ -15,20 +15,28 @@
   <div class="launcher">
     <header class="topbar">
       <div class="identity">
-        <span class="vehicle-icon icon" aria-hidden="true">electric_car</span>
+        <button class="vehicle-icon" type="button" id="vehicle-trigger" data-dialog="vehicle" aria-label="Avtomobil holati va boshqaruv">
+          <span class="icon" aria-hidden="true">electric_car</span>
+          <span class="vehicle-alert-dot" id="vehicle-alert-dot" hidden aria-hidden="true"></span>
+        </button>
         <div>
           <h1>Bosh ekran</h1>
-          <p>Song Plus EV</p>
+          <p translate="no">Song Plus EV</p>
         </div>
       </div>
       <dl class="mileage-readouts telemetry-display" aria-label="Odometr va safar masofalari">
-        <div><dt>ODO</dt><dd><span data-mileage="STATISTIC_TOTAL_MILEAGE">—</span> <small>km</small></dd></div>
-        <div><dt>Trip 1</dt><dd><span data-mileage="STATISTIC_DD_MILEAGE1">—</span> <small>km</small></dd></div>
-        <div><dt>Trip 2</dt><dd><span data-mileage="STATISTIC_DD_MILEAGE2">—</span> <small>km</small></dd></div>
+        <div><dt translate="no">ODO</dt><dd><span data-mileage="STATISTIC_TOTAL_MILEAGE">—</span> <small>km</small></dd></div>
+        <div><dt translate="no">Trip 1</dt><dd><span data-mileage="STATISTIC_DD_MILEAGE1">—</span> <small>km</small></dd></div>
+        <div><dt translate="no">Trip 2</dt><dd><span data-mileage="STATISTIC_DD_MILEAGE2">—</span> <small>km</small></dd></div>
       </dl>
       <div class="system-status">
+        <button class="env-pill telemetry-display" type="button" id="env-pill" data-dialog="vehicle" aria-label="Tashqi harorat va havo sifati, avtomobil oynasini ochish">
+          <span id="topbar-out-temp">+18°C</span>
+          <span class="env-sep" aria-hidden="true">·</span>
+          <span id="topbar-pm25" translate="no">PM 14</span>
+        </button>
         <span class="demo-label telemetry-display" id="telemetry-status">Namuna</span>
-        <abbr class="gear telemetry-display" title="Park holati">P</abbr>
+        <button class="gear telemetry-display" type="button" id="gear-indicator" title="Vites holati: Park" aria-label="Vites holati: Park. Namunada almashtirish uchun bosing">P</button>
         <time datetime="13:37" id="sample-clock">13:37</time>
         <button class="icon-button" type="button" data-dialog="settings" aria-label="Sozlamalar">
           <span class="icon" aria-hidden="true">settings</span>
@@ -38,7 +46,7 @@
 
     <main class="workspace" id="main" tabindex="-1">
       <section class="map-panel panel" aria-label="Xarita">
-        <div class="map-view" id="map-view" tabindex="0" role="group" aria-label="Toshkent xarita namunasi" aria-describedby="map-help">
+        <div class="map-view" id="map-view" tabindex="0" role="group" aria-label="Xarita" aria-describedby="map-help">
           <div class="map-scene" id="map-scene" aria-hidden="true">
             <img class="map-atlas" src="assets/atlas.jpg" width="1672" height="941" alt="" draggable="false">
             <svg class="map-vectors" id="atlas" viewBox="0 0 1672 941">
@@ -54,12 +62,21 @@
               </g>
             </svg>
           </div>
+          <div class="live-map-layer" id="live-map-layer" hidden aria-hidden="true">
+            <div class="live-map-tiles" id="live-map-tiles"></div>
+            <div class="live-map-car" id="live-map-car">
+              <svg viewBox="0 0 36 36" aria-hidden="true">
+                <circle cx="18" cy="18" r="15" class="car-halo"></circle>
+                <path d="M18 6 L27 27 L18 22.5 L9 27 Z" class="car-arrow"></path>
+              </svg>
+            </div>
+          </div>
         </div>
         <p class="sr-only" id="map-help">Xaritani surish uchun xaritaga teging yoki klaviaturadagi yo‘nalish tugmalaridan foydalaning.</p>
-        <button type="button" class="turn map-overlay" data-dialog="destinations" aria-labelledby="turn-distance turn-street turn-action">
+        <button type="button" class="turn map-overlay" id="map-turn-btn" data-dialog="destinations" aria-labelledby="turn-distance turn-street turn-action">
           <span class="turn-symbol icon" id="turn-icon" aria-hidden="true">turn_right</span>
           <span class="turn-copy">
-            <strong id="turn-distance">450 m</strong>
+            <strong id="turn-distance">450&nbsp;m</strong>
             <span id="turn-street">Amir Temur shoh ko‘chasi</span>
             <span class="sr-only" id="turn-action">Marshrut va manzillar</span>
           </span>
@@ -67,7 +84,7 @@
         <button class="icon-button map-fullscreen map-overlay" type="button" id="expand-map" aria-label="Xaritani kattalashtirish" aria-expanded="false">
           <span class="icon" aria-hidden="true">fullscreen</span>
         </button>
-        <button type="button" class="destination map-overlay" data-dialog="destinations" aria-labelledby="destination-name destination-meta destination-action">
+        <button type="button" class="destination map-overlay" id="map-dest-btn" data-dialog="destinations" aria-labelledby="destination-name destination-meta destination-action">
           <span class="icon" aria-hidden="true">location_on</span>
           <span>
             <strong id="destination-name">Tashkent City</strong>
@@ -80,22 +97,25 @@
           <button class="icon-button" type="button" id="zoom-out" aria-label="Uzoqlashtirish"><span class="minus-symbol" aria-hidden="true"></span></button>
           <button class="icon-button" type="button" id="center-map" aria-label="Xaritani markazga qaytarish"><span class="icon" aria-hidden="true">my_location</span></button>
         </div>
-        <div class="map-credit">Namuna xarita</div>
+        <div class="map-credit" id="map-credit">Namuna xarita</div>
       </section>
 
       <div class="widgets">
         <section class="panel battery" aria-labelledby="battery-heading">
-          <h2 id="battery-heading"><span class="icon" aria-hidden="true">bolt</span>Batareya</h2>
+          <div class="battery-header">
+            <h2 id="battery-heading"><span class="icon" aria-hidden="true">bolt</span>Batareya</h2>
+            <span class="battery-pill telemetry-display" id="battery-status-pill">16,4 kWh/100</span>
+          </div>
           <p class="charge telemetry-display"><span data-telemetry="socPct">97</span><span class="charge-unit">%</span></p>
           <progress class="charge-track telemetry-display" value="97" max="100" aria-label="Zaryad darajasi">97%</progress>
           <div class="battery-values telemetry-display">
             <div><strong><span data-telemetry="estimatedRangeKm">465</span> <small>km</small></strong><span>Qolgan masofa</span></div>
-            <div><strong><span data-telemetry="estimatedCapacityKwh" data-approx>≈ 65,5</span> <small>kWh</small></strong><span>Taxminiy sig‘im</span></div>
+            <div><strong><span data-telemetry="estimatedCapacityKwh" data-approx>≈ 65,5</span> <small translate="no">kWh</small></strong><span>Taxminiy sig‘im</span></div>
           </div>
           <div class="battery-footer">
             <p class="last-full-charge telemetry-display">
-              <span>Oxirgi 100% zaryad</span>
-              <time datetime="2026-11-27T22:40:00+05:00">27.11.2026 · 22:40</time>
+              <span id="battery-footer-label">Oxirgi 100% zaryad</span>
+              <time id="battery-footer-value" datetime="2026-11-27T22:40:00+05:00">27.11.2026 · 22:40</time>
             </p>
             <button type="button" class="battery-more" data-dialog="battery">
               Batafsil <span class="icon" aria-hidden="true">chevron_right</span>
@@ -104,9 +124,10 @@
         </section>
 
         <section class="panel music" aria-labelledby="music-heading">
-          <h2 id="music-heading"><span class="icon" aria-hidden="true">music_note</span><button type="button" class="text-button" data-service="music">Yandex Music</button></h2>
+          <h2 id="music-heading"><span class="icon" aria-hidden="true">music_note</span><button type="button" class="text-button" id="music-app-name" data-service="music" translate="no">Yandex Music</button></h2>
           <div class="now-playing">
             <div class="cover" id="track-cover" aria-hidden="true">
+              <img class="cover-art" id="track-art" alt="" hidden>
               <span class="cover-moon"></span><span class="cover-peaks"></span><span class="cover-valley"></span>
             </div>
             <div class="track">
@@ -130,11 +151,11 @@
       <section class="climate-bar panel" aria-labelledby="climate-heading">
         <div class="climate-zone climate-ac">
           <button type="button" class="climate-button ac-toggle" id="ac-toggle" aria-label="Konditsioner AC" aria-pressed="true">
-            <span class="icon" aria-hidden="true">ac_unit</span><span>AC</span>
+            <span class="icon" aria-hidden="true">ac_unit</span><span translate="no">AC</span>
           </button>
           <div class="climate-copy">
             <h2 id="climate-heading">Iqlim</h2>
-            <p id="ac-status">Yoniq</p>
+            <p id="ac-status">Yoniq · AUTO · F3</p>
           </div>
           <div class="climate-buttons temperature" role="group" aria-label="Konditsioner harorati">
             <button type="button" class="climate-button" data-temperature="-1" aria-label="Haroratni pasaytirish">
@@ -143,6 +164,16 @@
             <span id="climate-temperature" class="temperature-value">22°C</span>
             <button type="button" class="climate-button" data-temperature="1" aria-label="Haroratni oshirish">
               <span class="icon" aria-hidden="true">add</span>
+            </button>
+            <button type="button" class="climate-button climate-more-btn" id="climate-more-btn" data-dialog="climate" aria-label="Kengaytirilgan iqlim boshqaruvi">
+              <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <line x1="4" y1="6" x2="20" y2="6"></line>
+                <line x1="4" y1="12" x2="20" y2="12"></line>
+                <line x1="4" y1="18" x2="20" y2="18"></line>
+                <circle cx="9" cy="6" r="2.2" fill="currentColor"></circle>
+                <circle cx="15" cy="12" r="2.2" fill="currentColor"></circle>
+                <circle cx="10" cy="18" r="2.2" fill="currentColor"></circle>
+              </svg>
             </button>
           </div>
         </div>
@@ -172,7 +203,7 @@
 
       <nav class="dock" aria-label="Tezkor ilovalar">
         <button type="button" id="home-button" aria-current="page"><span class="icon" aria-hidden="true">home</span><span>Bosh ekran</span></button>
-        <button type="button" data-service="android-auto"><span class="icon" aria-hidden="true">navigation</span><span>Android Auto</span></button>
+        <button type="button" data-service="android-auto"><span class="icon" aria-hidden="true">navigation</span><span translate="no">Android Auto</span></button>
         <button type="button" class="accent" data-dialog="voice"><span class="icon" aria-hidden="true">mic</span><span>Ovoz</span></button>
         <button type="button" data-dialog="apps"><span class="icon" aria-hidden="true">apps</span><span>Ilovalar</span></button>
         <button type="button" data-service="byd"><span class="icon" aria-hidden="true">directions_car</span><span>BYD bosh ekrani</span></button>
@@ -180,35 +211,345 @@
     </div>
   </div>
 
+  <!-- Batareya, zaryadlash va sarf (BYD SDK Bosqich 4 + Bosqich 5) -->
   <dialog id="battery-dialog" class="sheet battery-sheet" aria-labelledby="battery-title">
     <header class="sheet-heading">
-      <h2 id="battery-title"><span class="icon" aria-hidden="true">bolt</span>Batareya va masofa</h2>
+      <h2 id="battery-title"><span class="icon" aria-hidden="true">bolt</span>Batareya va zaryad</h2>
       <button class="icon-button" type="button" data-close aria-label="Yopish"><span class="icon" aria-hidden="true">close</span></button>
     </header>
     <div class="battery-details">
       <section>
-        <h3>Batareya</h3>
+        <h3>Batareya va sig‘im</h3>
         <dl class="value-list">
           <div><dt>Zaryad darajasi</dt><dd data-telemetry="socPct" data-unit="%">97%</dd></div>
-          <div><dt>Qolgan masofa</dt><dd data-telemetry="estimatedRangeKm" data-unit=" km">465 km</dd></div>
-          <div data-browser-telemetry><dt>Nominal sig‘im</dt><dd>72,0 kWh</dd></div>
+          <div><dt>Qolgan masofa</dt><dd data-telemetry="estimatedRangeKm" data-unit=" km">465&nbsp;km</dd></div>
+          <div><dt>Nominal sig‘im</dt><dd data-telemetry="nominalCapacityKwh" data-unit=" kWh">71,7&nbsp;kWh</dd></div>
           <div id="battery-energy-row" hidden><dt>Qolgan energiya</dt><dd data-telemetry="remainingEnergyKwh" data-unit=" kWh">—</dd></div>
-          <div><dt>Taxminiy joriy sig‘im</dt><dd data-telemetry="estimatedCapacityKwh" data-unit=" kWh" data-approx>≈ 65,5 kWh</dd></div>
+          <div><dt>Hisoblangan joriy sig‘im</dt><dd data-telemetry="estimatedCapacityKwh" data-unit=" kWh" data-approx>≈ 65,5&nbsp;kWh</dd></div>
           <div><dt>BYD bildirgan SOH</dt><dd data-telemetry="oemSohPct" data-unit="%">91%</dd></div>
-          <div data-browser-telemetry><dt>Hisoblangan SOH</dt><dd>95%</dd></div>
+          <div id="battery-oem-cap-row" hidden><dt>BYD SOH bo‘yicha sig‘im</dt><dd data-telemetry="oemCapacityKwh" data-unit=" kWh" data-approx>—</dd></div>
+          <div><dt>Hisoblangan SOH</dt><dd data-telemetry="estimatedSohPct" data-unit="%" data-approx>≈ 95%</dd></div>
+          <div id="battery-ah-row" hidden><dt>Zavod sig‘im registri</dt><dd data-telemetry="factoryCapacityAh" data-unit=" Ah">—</dd></div>
+          <div id="battery-to-row" hidden><dt><span translate="no">TO</span> (texnik xizmat)</dt><dd data-telemetry="maintenanceKm" data-unit=" km">—</dd></div>
+          <div data-browser-telemetry><dt>12V akkumulyator</dt><dd id="sdk-aux-battery">14,1&nbsp;V · Me’yor</dd></div>
         </dl>
       </section>
       <section>
-        <h3>Safar va zaryad tarixi</h3>
+        <h3>Zaryad va safar tarixi</h3>
         <dl class="value-list">
-          <div><dt>Oxirgi zaryad tugagan vaqt</dt><dd class="value-unverified">Manba tasdiqlanmagan</dd></div>
-          <div><dt>Umumiy probeg (ODO)</dt><dd><span data-mileage="STATISTIC_TOTAL_MILEAGE">—</span> km</dd></div>
-          <div><dt>Tablo safar masofasi (Trip 1)</dt><dd><span data-mileage="STATISTIC_DD_MILEAGE1">—</span> km</dd></div>
-          <div><dt>Tablo safar masofasi (Trip 2)</dt><dd><span data-mileage="STATISTIC_DD_MILEAGE2">—</span> km</dd></div>
+          <div><dt>Zaryad holati</dt><dd id="sdk-charge-state">Ulanmagan</dd></div>
+          <div><dt>Quvvat va qolgan vaqt</dt><dd id="sdk-charge-power">—</dd></div>
+          <div><dt>Oxirgi 50&nbsp;km sarfi</dt><dd id="sdk-cons-50">16,4&nbsp;kWh/100&nbsp;km</dd></div>
+          <div><dt>Umumiy o‘rtacha sarf</dt><dd id="sdk-cons-total">17,1&nbsp;kWh/100&nbsp;km</dd></div>
+          <div><dt>Jami sarflangan energiya</dt><dd id="sdk-energy-total">8&nbsp;250&nbsp;kWh</dd></div>
+          <div><dt>Jami haydash vaqti</dt><dd id="sdk-drive-time">1&nbsp;142&nbsp;soat</dd></div>
+          <div><dt>Oxirgi 100% zaryad</dt><dd id="sdk-last-full-charge" class="value-unverified">100% zaryad kutilmoqda</dd></div>
+          <div><dt>Umumiy probeg (<span translate="no">ODO</span>)</dt><dd><span data-mileage="STATISTIC_TOTAL_MILEAGE">—</span>&nbsp;km</dd></div>
+          <div><dt>Safar masofasi (<span translate="no">Trip 1</span>)</dt><dd class="trip-dd"><span><span data-mileage="STATISTIC_DD_MILEAGE1">—</span>&nbsp;km<span id="trip1-extra" class="trip-extra"></span></span><button type="button" class="trip-reset-btn" id="reset-trip-1" data-reset-trip="1" aria-label="Trip 1 ni nolga tushirish">Nolga</button></dd></div>
+          <div><dt>Safar masofasi (<span translate="no">Trip 2</span>)</dt><dd class="trip-dd"><span><span data-mileage="STATISTIC_DD_MILEAGE2">—</span>&nbsp;km<span id="trip2-extra" class="trip-extra"></span></span><button type="button" class="trip-reset-btn" id="reset-trip-2" data-reset-trip="2" aria-label="Trip 2 ni nolga tushirish">Nolga</button></dd></div>
         </dl>
       </section>
     </div>
+
+    <div class="sdk-controls-strip">
+      <fieldset>
+        <legend id="charge-limit-legend">Zaryad chegarasi (<span translate="no">SOC</span> maqsad)</legend>
+        <div class="segmented segmented-3" role="group" aria-label="Zaryad chegarasi">
+          <button type="button" class="seg-btn" data-charge-limit="80" aria-pressed="false">80%</button>
+          <button type="button" class="seg-btn" data-charge-limit="90" aria-pressed="true">90%</button>
+          <button type="button" class="seg-btn" data-charge-limit="100" aria-pressed="false">100%</button>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend id="regen-legend">Rekuperatsiya darajasi</legend>
+        <div class="segmented" role="group" aria-label="Rekuperatsiya darajasi">
+          <button type="button" class="seg-btn" data-regen="standard" aria-pressed="false">Standart</button>
+          <button type="button" class="seg-btn" data-regen="high" aria-pressed="true">Kuchli</button>
+        </div>
+      </fieldset>
+    </div>
+
+    <div class="sample-sim-bar" data-browser-telemetry>
+      <button type="button" class="sim-chip" id="sim-charging-toggle" aria-pressed="false">
+        <span class="icon" aria-hidden="true">bolt</span>
+        <span>DC zaryad namunasini ko‘rish (42&nbsp;kW)</span>
+      </button>
+    </div>
+
     <p class="sheet-note" id="battery-source-info">Namuna ma’lumotlari. Bu misolda taxminiy sig‘im 72,0 kWh × 91% asosida hisoblangan.</p>
+  </dialog>
+
+  <!-- Kengaytirilgan Iqlim boshqaruvi (BYDAutoAcDevice & BYDAutoSettingDevice) -->
+  <dialog id="climate-dialog" class="sheet climate-sheet" aria-labelledby="climate-dialog-title">
+    <header class="sheet-heading">
+      <h2 id="climate-dialog-title"><span class="icon" aria-hidden="true">ac_unit</span>Iqlim boshqaruvi</h2>
+      <button class="icon-button" type="button" data-close aria-label="Yopish"><span class="icon" aria-hidden="true">close</span></button>
+    </header>
+
+    <div class="pm25-advisory" id="pm25-advisory" hidden role="status">
+      <div class="advisory-copy">
+        <strong id="pm25-advisory-title">Tashqi havoda PM2.5 yuqori (68&nbsp;µg/m³)</strong>
+        <span>Salon havosini toza saqlash uchun ichki aylanishni yoqing.</span>
+      </div>
+      <button type="button" class="accent advisory-btn" id="pm25-enable-recirc">Ichki aylanish</button>
+    </div>
+
+    <div class="climate-sheet-grid">
+      <section class="sub-card">
+        <h3>Tezkor rejimlar</h3>
+        <div class="toggle-grid-4">
+          <button type="button" class="ctrl-tile" id="ac-auto-btn" data-ac-toggle="auto" aria-pressed="true">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9"></path><path d="M12 7v5l3 2"></path><path d="M17 3h4v4"></path></svg>
+            <span translate="no">AUTO</span>
+          </button>
+          <button type="button" class="ctrl-tile" id="ac-sync-btn" data-ac-toggle="sync" aria-pressed="true">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16"></path><path d="M8 8l-4 4 4 4"></path><path d="M16 8l4 4-4 4"></path></svg>
+            <span translate="no">SYNC</span>
+          </button>
+          <button type="button" class="ctrl-tile" id="ac-front-defrost" data-ac-toggle="frontDefrost" aria-pressed="false">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15l2.5-8h11L20 15H4z"></path><path d="M9 19v-2.5"></path><path d="M12 19v-2.5"></path><path d="M15 19v-2.5"></path></svg>
+            <span>Old oyna</span>
+          </button>
+          <button type="button" class="ctrl-tile" id="ac-rear-defrost" data-ac-toggle="rearDefrost" aria-pressed="false">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="16" height="10" rx="2"></rect><path d="M9 19v-2"></path><path d="M12 19v-2"></path><path d="M15 19v-2"></path></svg>
+            <span>Orqa oyna</span>
+          </button>
+        </div>
+
+        <div class="fan-control">
+          <div class="fan-header">
+            <span>Ventilyator tezligi</span>
+            <strong id="fan-level-label" class="tabular">3 / 7</strong>
+          </div>
+          <div class="fan-stepper" role="group" aria-label="Ventilyator tezligi">
+            <button type="button" class="climate-button" id="fan-down" aria-label="Ventilyatorni pasaytirish">
+              <span class="minus-symbol" aria-hidden="true"></span>
+            </button>
+            <div class="fan-bars" id="fan-bars" role="group" aria-label="Ventilyator darajalari 1 dan 7 gacha">
+              <button type="button" class="fan-bar" data-fan="1" aria-label="Ventilyator 1-daraja" aria-pressed="true"></button>
+              <button type="button" class="fan-bar" data-fan="2" aria-label="Ventilyator 2-daraja" aria-pressed="true"></button>
+              <button type="button" class="fan-bar" data-fan="3" aria-label="Ventilyator 3-daraja" aria-pressed="true"></button>
+              <button type="button" class="fan-bar" data-fan="4" aria-label="Ventilyator 4-daraja" aria-pressed="false"></button>
+              <button type="button" class="fan-bar" data-fan="5" aria-label="Ventilyator 5-daraja" aria-pressed="false"></button>
+              <button type="button" class="fan-bar" data-fan="6" aria-label="Ventilyator 6-daraja" aria-pressed="false"></button>
+              <button type="button" class="fan-bar" data-fan="7" aria-label="Ventilyator 7-daraja" aria-pressed="false"></button>
+            </div>
+            <button type="button" class="climate-button" id="fan-up" aria-label="Ventilyatorni oshirish">
+              <span class="icon" aria-hidden="true">add</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="sub-card">
+        <h3>Havo yo‘nalishi va aylanishi</h3>
+        <div class="toggle-grid-2" role="group" aria-label="Havo yo‘nalishi">
+          <button type="button" class="ctrl-row" data-wind-mode="face" aria-pressed="true">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="2.5"></circle><path d="M5 19v-3a4 4 0 0 1 4-4h1"></path><path d="M14 9h6"></path><path d="M17.5 6.5L20 9l-2.5 2.5"></path></svg>
+            <span>Yuzga</span>
+          </button>
+          <button type="button" class="ctrl-row" data-wind-mode="face_foot" aria-pressed="false">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="2.5"></circle><path d="M14 8h6"></path><path d="M14 15l5 3"></path><path d="M5 19v-3a4 4 0 0 1 4-4"></path></svg>
+            <span>Yuz + Oyoq</span>
+          </button>
+          <button type="button" class="ctrl-row" data-wind-mode="foot" aria-pressed="false">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="2.5"></circle><path d="M5 19v-3a4 4 0 0 1 4-4h1"></path><path d="M14 15l5 3"></path><path d="M16 19h3v-3"></path></svg>
+            <span>Oyoqqa</span>
+          </button>
+          <button type="button" class="ctrl-row" data-wind-mode="defrost_foot" aria-pressed="false">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12l2-6h8l2 6H6z"></path><path d="M12 15v5"></path><path d="M9.5 17.5L12 20l2.5-2.5"></path></svg>
+            <span>Oyna + Oyoq</span>
+          </button>
+        </div>
+
+        <fieldset class="climate-fieldset">
+          <legend>Havo aylanishi · <span translate="no">PM2.5</span>: <span id="climate-pm-summary" class="tabular">14 / 68</span></legend>
+          <div class="segmented" role="group" aria-label="Havo aylanishi">
+            <button type="button" class="seg-btn" data-cycle-mode="external" aria-pressed="false">Tashqi havo</button>
+            <button type="button" class="seg-btn" data-cycle-mode="internal" aria-pressed="true">Ichki aylanish</button>
+          </div>
+        </fieldset>
+
+        <button type="button" class="wide-toggle" id="steering-heat-btn" aria-pressed="false">
+          <span class="wide-toggle-label">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"></circle><circle cx="12" cy="12" r="2.2"></circle><path d="M4.5 10.5h15"></path><path d="M12 14.2V20"></path></svg>
+            <span>Rul isitish</span>
+          </span>
+          <strong id="steering-heat-state">O‘chiq</strong>
+        </button>
+      </section>
+    </div>
+
+    <p class="sheet-note" id="climate-dialog-note">Namuna boshqaruvi. BYD SDK: <span translate="no">BYDAutoAcDevice</span> va <span translate="no">BYDAutoSettingDevice</span>.</p>
+  </dialog>
+
+  <!-- Avtomobil holati va boshqaruvi (TPMS, PM2.5, 12V, Kuzov va Salon setterlari) -->
+  <dialog id="vehicle-dialog" class="sheet vehicle-sheet" aria-labelledby="vehicle-title">
+    <header class="sheet-heading">
+      <h2 id="vehicle-title"><span class="icon" aria-hidden="true">electric_car</span>Avtomobil holati va boshqaruv</h2>
+      <button class="icon-button" type="button" data-close aria-label="Yopish"><span class="icon" aria-hidden="true">close</span></button>
+    </header>
+
+    <div class="park-banner" id="park-lock-banner" hidden role="status">
+      <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><line x1="12" y1="8" x2="12" y2="12"></line><circle cx="12" cy="16" r="0.8" fill="currentColor"></circle></svg>
+      <span>Harakat holatida (<strong id="park-gear-name">D</strong>): oynalar, lyuk, ko‘zgu buklash va ekran burish faqat <strong translate="no">P</strong> (Park) holatida ishlaydi.</span>
+    </div>
+
+    <div class="vehicle-grid">
+      <section class="sub-card">
+        <div class="sub-card-head">
+          <h3>Shinalar (<span translate="no">TPMS</span>) va kuzov</h3>
+          <span class="status-badge" id="tpms-overall-badge" data-tone="ok">Barchasi me’yorda</span>
+        </div>
+
+        <div class="tpms-layout">
+          <div class="tyre-col">
+            <div class="tyre-card" id="tyre-fl" data-tone="ok">
+              <span class="tyre-pos">Old chap</span>
+              <strong class="tyre-bar tabular" id="tyre-fl-bar">2,4&nbsp;bar</strong>
+              <span class="tyre-meta tabular" id="tyre-fl-meta">31°C · Me’yor</span>
+            </div>
+            <div class="tyre-card" id="tyre-rl" data-tone="ok">
+              <span class="tyre-pos">Orqa chap</span>
+              <strong class="tyre-bar tabular" id="tyre-rl-bar">2,4&nbsp;bar</strong>
+              <span class="tyre-meta tabular" id="tyre-rl-meta">30°C · Me’yor</span>
+            </div>
+          </div>
+
+          <div class="car-chassis" aria-label="Avtomobil kuzovi va eshiklar sxemasi">
+            <svg class="chassis-svg" viewBox="0 0 120 220" aria-hidden="true">
+              <rect x="24" y="14" width="72" height="192" rx="28" class="chassis-body"></rect>
+              <path d="M35 66 C45 56, 75 56, 85 66 L82 95 C72 91, 48 91, 38 95 Z" class="chassis-glass"></path>
+              <rect x="38" y="102" width="44" height="44" rx="10" class="chassis-sunroof" id="svg-sunroof"></rect>
+              <path d="M38 154 C48 158, 72 158, 82 154 L84 176 C74 182, 46 182, 36 176 Z" class="chassis-glass"></path>
+              <rect x="13" y="40" width="9" height="32" rx="4" class="chassis-wheel" id="svg-wheel-fl"></rect>
+              <rect x="98" y="40" width="9" height="32" rx="4" class="chassis-wheel" id="svg-wheel-fr"></rect>
+              <rect x="13" y="146" width="9" height="32" rx="4" class="chassis-wheel" id="svg-wheel-rl"></rect>
+              <rect x="98" y="146" width="9" height="32" rx="4" class="chassis-wheel" id="svg-wheel-rr"></rect>
+            </svg>
+            <div class="body-status-strip">
+              <span id="doors-status">Eshiklar: Yopiq</span>
+              <span id="windows-status">Oynalar: Yopiq</span>
+            </div>
+          </div>
+
+          <div class="tyre-col">
+            <div class="tyre-card" id="tyre-fr" data-tone="ok">
+              <span class="tyre-pos">Old o‘ng</span>
+              <strong class="tyre-bar tabular" id="tyre-fr-bar">2,4&nbsp;bar</strong>
+              <span class="tyre-meta tabular" id="tyre-fr-meta">31°C · Me’yor</span>
+            </div>
+            <div class="tyre-card" id="tyre-rr" data-tone="ok">
+              <span class="tyre-pos">Orqa o‘ng</span>
+              <strong class="tyre-bar tabular" id="tyre-rr-bar">2,3&nbsp;bar</strong>
+              <span class="tyre-meta tabular" id="tyre-rr-meta">30°C · Me’yor</span>
+            </div>
+          </div>
+        </div>
+
+        <dl class="sensor-tiles">
+          <div class="sensor-tile" id="tile-12v" data-tone="ok">
+            <dt>12V batareya</dt>
+            <dd class="tabular" id="sensor-12v">14,1&nbsp;V</dd>
+            <span class="tile-sub" id="sensor-12v-sub">Me’yor</span>
+          </div>
+          <div class="sensor-tile" id="tile-pm25" data-tone="ok">
+            <dt translate="no">PM2.5</dt>
+            <dd class="tabular" id="sensor-pm25">14 / 68</dd>
+            <span class="tile-sub" id="sensor-pm25-sub">Salon toza · µg/m³</span>
+          </div>
+          <div class="sensor-tile">
+            <dt>Tashqi harorat</dt>
+            <dd class="tabular" id="sensor-out-temp">+18°C</dd>
+            <span class="tile-sub">Tashqi datchik</span>
+          </div>
+          <div class="sensor-tile">
+            <dt>Kalit batareyasi</dt>
+            <dd class="tabular" id="sensor-key-bat">85%</dd>
+            <span class="tile-sub" id="sensor-key-sub">Yaxshi</span>
+          </div>
+        </dl>
+      </section>
+
+      <section class="sub-card">
+        <h3 id="vehicle-right-title">Kuzov va salon boshqaruvi</h3>
+
+        <div id="vehicle-controls-demo">
+          <div class="control-block">
+            <span class="control-label">Oynalar va lyuk <small>(Park holatida)</small></span>
+            <div class="segmented segmented-3" role="group" aria-label="Oynalar va lyuk boshqaruvi">
+              <button type="button" class="seg-btn" data-park-only data-window-action="close" aria-pressed="true">Yopish</button>
+              <button type="button" class="seg-btn" data-park-only data-window-action="vent" aria-pressed="false">Shamollatish</button>
+              <button type="button" class="seg-btn" data-park-only id="sunroof-toggle" aria-pressed="false">Lyuk: Yopiq</button>
+            </div>
+          </div>
+
+          <div class="toggle-grid-2">
+            <button type="button" class="ctrl-row" data-park-only id="mirror-fold-btn" aria-pressed="false">
+              <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 15l4-7h9a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2z"></path><path d="M5 15H3"></path></svg>
+              <span class="ctrl-row-copy"><strong>Ko‘zgular</strong><small id="mirror-fold-state">Ochiq</small></span>
+            </button>
+            <button type="button" class="ctrl-row" id="wireless-charge-btn" aria-pressed="true">
+              <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2"></rect><path d="M13 8l-2 4h3l-2 4"></path></svg>
+              <span class="ctrl-row-copy"><strong>Simsiz zaryad</strong><small id="wireless-charge-state">Yoniq</small></span>
+            </button>
+            <button type="button" class="ctrl-row" id="child-lock-btn" aria-pressed="false">
+              <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"></rect><path d="M8 11V8a4 4 0 0 1 8 0v3"></path></svg>
+              <span class="ctrl-row-copy"><strong>Bolalar qulfi</strong><small id="child-lock-state">O‘chiq</small></span>
+            </button>
+            <button type="button" class="ctrl-row" data-park-only id="screen-rotate-btn" aria-pressed="false">
+              <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="16" height="12" rx="2"></rect><path d="M16 3l2 2-2 2"></path></svg>
+              <span class="ctrl-row-copy"><strong>Ekran burish</strong><small id="screen-rotate-state">Gorizontal</small></span>
+            </button>
+          </div>
+
+          <div class="ambient-block">
+            <div class="ambient-head">
+              <label for="ambient-brightness">Salon yoritishi (Ambient)</label>
+              <button type="button" class="seg-btn ambient-power" id="ambient-power-btn" aria-pressed="true">Yoniq · <span id="ambient-pct" class="tabular">65%</span></button>
+            </div>
+            <input type="range" class="seek ambient-slider" id="ambient-brightness" name="ambientBrightness" min="0" max="100" step="5" value="65" aria-valuetext="65 foiz">
+            <div class="ambient-colors" role="group" aria-label="Salon yoritish rangi">
+              <button type="button" class="color-swatch" data-ambient-color="ice" aria-label="Muz ko‘k" aria-pressed="true"><span class="swatch-dot" style="background:#54c6eb"></span><span>Muz</span></button>
+              <button type="button" class="color-swatch" data-ambient-color="emerald" aria-label="Zumrad yashil" aria-pressed="false"><span class="swatch-dot" style="background:#56d68b"></span><span>Yashil</span></button>
+              <button type="button" class="color-swatch" data-ambient-color="amber" aria-label="Iliq kehriba" aria-pressed="false"><span class="swatch-dot" style="background:#f2b64c"></span><span>Iliq</span></button>
+              <button type="button" class="color-swatch" data-ambient-color="coral" aria-label="Qizil marjon" aria-pressed="false"><span class="swatch-dot" style="background:#f06c65"></span><span>Qizil</span></button>
+              <button type="button" class="color-swatch" data-ambient-color="violet" aria-label="Binafsha" aria-pressed="false"><span class="swatch-dot" style="background:#a78bfa"></span><span>Binafsha</span></button>
+            </div>
+          </div>
+        </div>
+
+        <div id="vehicle-live-panel" class="vehicle-live-panel" hidden>
+          <dl class="value-list vehicle-live-list">
+            <div><dt>Eshiklar (6 ta)</dt><dd id="live-doors-val">—</dd></div>
+            <div><dt>Oynalar (4 ta)</dt><dd id="live-windows-val">—</dd></div>
+            <div><dt>Lyuk</dt><dd id="live-sunroof-val">—</dd></div>
+            <div><dt>Quvvat holati</dt><dd id="live-power-val">—</dd></div>
+            <div><dt>Vites va tezlik</dt><dd id="live-drive-val" class="tabular">—</dd></div>
+            <div><dt>Texnik xizmat (<span translate="no">TO</span>)</dt><dd id="live-maint-val" class="tabular">—</dd></div>
+          </dl>
+
+          <div class="control-block">
+            <span class="control-label">Rekuperatsiya darajasi <small>(Park holatida)</small></span>
+            <div class="segmented" role="group" aria-label="Rekuperatsiya darajasi">
+              <button type="button" class="seg-btn" data-regen="standard" aria-pressed="false">Standart</button>
+              <button type="button" class="seg-btn" data-regen="high" aria-pressed="false">Kuchli</button>
+            </div>
+          </div>
+
+          <p class="vehicle-control-note" id="vehicle-control-feedback">Kuzov datchiklari jonli o‘qilmoqda. Rekuperatsiya faqat P (Park) holatida o‘zgartiriladi.</p>
+        </div>
+      </section>
+    </div>
+
+    <div class="sample-sim-bar" data-browser-telemetry>
+      <span class="sim-label">Sinov holatlari:</span>
+      <button type="button" class="sim-chip" id="sim-tpms-alert" aria-pressed="false">Past shina bosimi (1,8&nbsp;bar)</button>
+      <button type="button" class="sim-chip" id="sim-drive-mode" aria-pressed="false">Harakat holati (<span translate="no">D</span>)</button>
+      <button type="button" class="sim-chip" id="sim-smog-mode" aria-pressed="false">Yuqori <span translate="no">PM2.5</span> (112)</button>
+    </div>
+
+    <p class="sheet-note" id="vehicle-source-info">Namuna ma’lumotlari. BYD SDK: <span translate="no">TyreDevice</span>, <span translate="no">PM2p5Device</span>, <span translate="no">BodyworkDevice</span>, <span translate="no">SettingDevice</span>, <span translate="no">InstrumentDevice</span>.</p>
   </dialog>
 
   <dialog id="destinations-dialog" class="sheet" aria-labelledby="destinations-title">
@@ -241,6 +582,10 @@
     <p class="sheet-note" id="voice-hint">Mikrofon bilan ishlash uchun Launcher’ni mahalliy serverdan oching.</p>
     <div class="voice-examples" id="voice-examples" role="group" aria-label="Sinov buyruqlari">
       <button type="button" data-command="Zaryad necha foiz?">Zaryad necha foiz?</button>
+      <button type="button" data-command="Shina bosimi qancha?">Shina bosimi qancha?</button>
+      <button type="button" data-command="Havo sifati qanday?">Havo sifati qanday?</button>
+      <button type="button" data-command="Ichki aylanishni yoq">Ichki aylanishni yoq</button>
+      <button type="button" data-command="Zaryad chegarasini 80 foiz qil">Zaryad chegarasi 80%</button>
       <button type="button" data-command="Ekoparkka yo‘l ko‘rsat">Ekoparkka yo‘l ko‘rsat</button>
       <button type="button" data-command="Keyingi qo‘shiq">Keyingi qo‘shiq</button>
     </div>
@@ -260,7 +605,7 @@
     <div class="voice-model">
       <label for="analytics-model">Model</label>
       <select id="analytics-model" disabled aria-describedby="analytics-hint">
-        <option value="">Model yuklanmoqda</option>
+        <option value="">Model yuklanmoqda…</option>
       </select>
     </div>
     <button type="button" class="accent assistant-action" id="analytics-run" aria-describedby="analytics-hint" disabled>
@@ -276,12 +621,18 @@
       <button class="icon-button" type="button" data-close aria-label="Yopish"><span class="icon" aria-hidden="true">close</span></button>
     </header>
     <div class="apps-list">
+      <button type="button" data-dialog="vehicle"><span class="icon" aria-hidden="true">electric_car</span><span>Avtomobil holati va boshqaruv</span></button>
+      <button type="button" data-dialog="climate"><span class="icon" aria-hidden="true">ac_unit</span><span>Iqlim boshqaruvi</span></button>
       <button type="button" data-dialog="analytics"><span class="analytics-icon" aria-hidden="true"></span><span>Avto analitikasi</span></button>
       <button type="button" data-service="map"><span class="icon" aria-hidden="true">map</span><span id="apps-map-label">Yandex Navigator</span></button>
-      <button type="button" data-service="music"><span class="icon" aria-hidden="true">music_note</span><span>Yandex Music</span></button>
-      <button type="button" data-service="android-auto"><span class="icon" aria-hidden="true">navigation</span><span>Android Auto</span></button>
+      <button type="button" data-service="music"><span class="icon" aria-hidden="true">music_note</span><span translate="no">Yandex Music</span></button>
+      <button type="button" data-service="android-auto"><span class="icon" aria-hidden="true">navigation</span><span translate="no">Android Auto</span></button>
       <button type="button" data-service="byd"><span class="icon" aria-hidden="true">directions_car</span><span>BYD bosh ekrani</span></button>
     </div>
+    <section class="installed-apps-section" id="installed-apps-section" hidden>
+      <h3 class="installed-apps-title">O‘rnatilgan ilovalar (<span id="installed-apps-count" class="tabular">0</span>)</h3>
+      <div class="installed-apps-grid" id="installed-apps-grid"></div>
+    </section>
   </dialog>
 
   <dialog id="settings-dialog" class="sheet" aria-labelledby="settings-title">
@@ -299,10 +650,14 @@
     <fieldset>
       <legend>Xarita ilovasi</legend>
       <div class="segmented">
-        <label><input type="radio" name="provider" value="navigator" checked><span>Yandex Navigator</span></label>
-        <label><input type="radio" name="provider" value="maps"><span>Yandex Maps</span></label>
+        <label><input type="radio" name="provider" value="navigator" checked><span translate="no">Yandex Navigator</span></label>
+        <label><input type="radio" name="provider" value="maps"><span translate="no">Yandex Maps</span></label>
       </div>
     </fieldset>
+    <button class="wide-action" id="notification-access-btn" type="button" hidden>
+      <span id="notification-access-label">Musiqa metama’lumotlari (Ruxsat berish)</span>
+      <span class="icon" aria-hidden="true">chevron_right</span>
+    </button>
     <button class="wide-action" id="adb-diagnostics" type="button" hidden><span>ADB diagnostikasi</span><span class="icon" aria-hidden="true">chevron_right</span></button>
   </dialog>
 
@@ -316,6 +671,6 @@
     <button type="button" class="wide-action accent" data-close><span>Bosh ekranga qaytish</span><span class="icon" aria-hidden="true">home</span></button>
   </dialog>
 
-  <p class="sr-only" id="announcement" role="status"></p>
+  <p class="sr-only" id="announcement" role="status" aria-live="polite" aria-atomic="true"></p>
 </body>
 </html>

@@ -3,24 +3,51 @@
 const byId = (id) => document.getElementById(id);
 const nativeLauncher = window.BydLauncher;
 const nativeClimate = nativeLauncher && typeof nativeLauncher.vehicleClimate === "function";
+const nativeVehicleStatus = nativeLauncher && typeof nativeLauncher.vehicleStatus === "function";
+const nativeTrips = nativeLauncher && typeof nativeLauncher.vehicleTrips === "function";
+const nativeMedia = nativeLauncher && typeof nativeLauncher.mediaSnapshot === "function";
+const nativeApps = nativeLauncher && typeof nativeLauncher.installedApps === "function";
+const nativeLocation = nativeLauncher && typeof nativeLauncher.locationSnapshot === "function";
+let nativeStatus = null;
+let lastStatusSnapshot = null;
+let nativeTripsState = null;
+let lastTripsSnapshot = null;
+let nativeMediaState = null;
+let lastMediaSnapshot = null;
+let lastAppsSnapshot = null;
+let nativeLocationState = null;
+let lastLocationSnapshot = null;
+const liveMap = {
+  lat: 41.3111,
+  lon: 69.2797,
+  zoom: 15,
+  panX: 0,
+  panY: 0,
+  bearing: 0,
+  following: true,
+  tiles: new Map(),
+};
 
 const routeStart = [[575, 819], [580, 758], [583, 698], [592, 647],
   [607, 563], [595, 551], [586, 536], [588, 520], [597, 505], [620, 490], [649, 500]];
 
 const destinations = {
   city: {
-    name: "Tashkent City", meta: "14 daq · 6,4 km", distance: "450 m",
+    name: "Tashkent City", query: "Tashkent City", lat: 41.3164, lon: 69.2485,
+    meta: "14 daq · 6,4 km", distance: "450 m",
     street: "Amir Temur shoh ko‘chasi", turn: "turn_right",
     path: [...routeStart, [710, 452], [778, 401], [850, 351], [914, 307],
       [945, 279], [976, 231], [1001, 180], [1030, 125], [1088, 127], [1156, 133]],
   },
   square: {
-    name: "Amir Temur xiyoboni", meta: "8 daq · 2,8 km", distance: "300 m",
+    name: "Amir Temur xiyoboni", query: "Amir Temur xiyoboni", lat: 41.3111, lon: 69.2797,
+    meta: "8 daq · 2,8 km", distance: "300 m",
     street: "Mustaqillik shoh ko‘chasi", turn: "turn_left",
     path: [...routeStart, [710, 452], [778, 401], [850, 351], [914, 307]],
   },
   park: {
-    name: "Ekopark", meta: "10 daq · 4,1 km", distance: "350 m",
+    name: "Ekopark", query: "Toshkent Ekopark", lat: 41.3156, lon: 69.3137,
+    meta: "10 daq · 4,1 km", distance: "350 m",
     street: "Maxtumquli ko‘chasi", turn: "turn_right",
     path: [...routeStart.slice(0, 6), [616, 559], [650, 542], [661, 524],
       [835, 528], [1010, 532], [1185, 520], [1303, 492], [1375, 492]],
@@ -60,17 +87,69 @@ const climate = {
   unit: "°C",
   min: 16,
   max: 30,
+  auto: nativeClimate ? null : true,
+  sync: nativeClimate ? null : true,
+  frontDefrost: nativeClimate ? null : false,
+  rearDefrost: nativeClimate ? null : false,
+  fanLevel: nativeClimate ? null : 3,
+  windMode: nativeClimate ? null : "face",
+  cycleMode: nativeClimate ? null : "internal",
+  steeringHeat: nativeClimate ? null : false,
+  capabilities: {
+    windLevel: !nativeClimate,
+    windMode: !nativeClimate,
+    cycleMode: !nativeClimate,
+    sync: !nativeClimate,
+    frontDefrost: !nativeClimate,
+    rearDefrost: !nativeClimate,
+    auto: !nativeClimate,
+    steeringHeat: !nativeClimate,
+  },
   seats: { driver: { heat: 0, cool: 0 }, passenger: { heat: 0, cool: 0 } },
+};
+const nativeVehicle = Boolean(nativeLauncher);
+const gearOrder = ["P", "D", "R", "N"];
+const gearNames = { P: "Park", D: "Harakat (D)", R: "Orqaga (R)", N: "Neytral (N)" };
+const vehicleSdk = {
+  gear: "P",
+  charging: { active: false, type: "DC", powerKw: 42.0, restMin: 38, limitPct: 90, regen: "high" },
+  consumption: { last50: 16.4, totalAvg: 17.1, totalEnergyKwh: 8250, drivingHours: 1142 },
+  auxBatteryV: 14.1,
+  outsideTempC: 18,
+  keyBatteryPct: 85,
+  pm25: { inside: 14, outside: 68 },
+  smogSim: false,
+  tpmsAlertSim: false,
+  tpms: {
+    fl: { bar: 2.4, temp: 31 },
+    fr: { bar: 2.4, temp: 31 },
+    rl: { bar: 2.4, temp: 30 },
+    rr: { bar: 2.3, temp: 30 },
+  },
+  body: {
+    doorsClosed: true,
+    windows: "close",
+    sunroofOpen: false,
+    mirrorsFolded: false,
+    wirelessCharge: true,
+    childLock: false,
+    screenPortrait: false,
+  },
+  ambient: { on: true, brightness: 65, color: "ice" },
 };
 let climateStatus = "loading";
 let climatePending = false;
 let climateFeedback = "";
 let climateFeedbackTimer;
 let lastClimateSnapshot;
+let vehiclePending = false;
+let vehicleFeedback = "";
+let vehicleFeedbackTimer;
 const seatNames = { driver: "Haydovchi", passenger: "Yo‘lovchi" };
 const seatModeNames = { heat: "isitish", cool: "shamollatish" };
-const climateReadStatus = { loading: "O‘qilmoqda", unavailable: "Ulanmagan", denied: "Ruxsat yo‘q" };
+const climateReadStatus = { loading: "O‘qilmoqda…", unavailable: "Ulanmagan", denied: "Ruxsat yo‘q" };
 const climateErrors = {
+  PARK_REQUIRED: "Faqat P (Park) holatida",
   DENIED: "Ruxsat yo‘q", UNAVAILABLE: "Mavjud emas", FAILED: "Bajarilmadi",
   UNCONFIRMED: "Tasdiqlanmadi", CANCELLED: "Bekor qilindi",
 };
@@ -111,11 +190,15 @@ function currentMapApp() {
 
 function applyPreferences() {
   document.documentElement.dataset.theme = settings.theme;
-  document.querySelector('meta[name="theme-color"]').content = settings.theme === "dark" ? "#0e1318" : "#edf1ef";
+  document.querySelector('meta[name="theme-color"]').content = settings.theme === "dark" ? "#0e1419" : "#edf1ef";
   byId("map-provider-label").textContent = currentMapApp() + "’ni ochish";
   byId("apps-map-label").textContent = currentMapApp();
   for (const input of document.querySelectorAll(".segmented input")) {
     input.checked = settings[input.name] === input.value;
+  }
+  if (nativeLocation) {
+    updateNativeMapOverlays();
+    renderLiveMap();
   }
 }
 
@@ -128,9 +211,14 @@ function renderClimate() {
   acButton.disabled = climatePending || climate.ac === null;
   if (climate.ac === null) acButton.removeAttribute("aria-pressed");
   else acButton.setAttribute("aria-pressed", String(climate.ac));
-  const acStatus = climate.ac === null ? (climateReadStatus[climateStatus] || "Ma’lumot yo‘q")
+  const acBase = climate.ac === null ? (climateReadStatus[climateStatus] || "Ma’lumot yo‘q")
     : climate.ac ? "Yoniq" : "O‘chiq";
-  byId("ac-status").textContent = climatePending ? "Yuborilmoqda" : climateFeedback || acStatus;
+  let acSummary = acBase;
+  if (climate.ac && climate.fanLevel !== null) {
+    const tags = [climate.auto ? "AUTO" : null, "F" + climate.fanLevel].filter(Boolean);
+    acSummary = acBase + " · " + tags.join(" · ");
+  }
+  byId("ac-status").textContent = climatePending ? "Yuborilmoqda…" : climateFeedback || acSummary;
   const temperature = byId("climate-temperature");
   temperature.textContent = climate.temperature === null ? "—" : climate.temperature + climate.unit;
   temperature.toggleAttribute("data-inactive", !climate.ac);
@@ -149,6 +237,509 @@ function renderClimate() {
     const value = level === null ? "mavjud emas" : `daraja ${level}`;
     button.setAttribute("aria-label", `${seatNames[seat]} o‘rindig‘ini ${seatModeNames[seatMode]}, ${value}`);
   }
+  renderClimateDialog();
+}
+
+function renderClimateDialog() {
+  const caps = climate.capabilities || {};
+  const busy = nativeClimate && climatePending;
+  const noAc = climate.ac === null;
+  const acOff = !climate.ac;
+  for (const btn of document.querySelectorAll("[data-ac-toggle]")) {
+    const key = btn.dataset.acToggle;
+    const val = climate[key];
+    const writable = !nativeClimate || Boolean(caps[key]);
+    const needsAcOn = key !== "rearDefrost";
+    btn.disabled = busy || noAc || !writable || (needsAcOn && acOff);
+    btn.setAttribute("aria-pressed", String(Boolean(val)));
+  }
+
+  const fanLabel = byId("fan-level-label");
+  const hasFan = climate.fanLevel !== null;
+  const fanWritable = !nativeClimate || Boolean(caps.windLevel);
+  fanLabel.textContent = !hasFan ? "—" : (acOff ? "O‘chiq" : climate.fanLevel + " / 7");
+  byId("fan-down").disabled = busy || noAc || !fanWritable || acOff || !hasFan || climate.fanLevel <= 1;
+  byId("fan-up").disabled = busy || noAc || !fanWritable || acOff || !hasFan || climate.fanLevel >= 7;
+  for (const bar of document.querySelectorAll("[data-fan]")) {
+    const lvl = Number(bar.dataset.fan);
+    bar.disabled = busy || noAc || !fanWritable || acOff;
+    bar.setAttribute("aria-pressed", String(hasFan && !acOff && climate.fanLevel >= lvl));
+  }
+
+  const windWritable = !nativeClimate || Boolean(caps.windMode);
+  for (const btn of document.querySelectorAll("[data-wind-mode]")) {
+    btn.disabled = busy || noAc || !windWritable || acOff;
+    btn.setAttribute("aria-pressed", String(!acOff && climate.windMode === btn.dataset.windMode));
+  }
+
+  const cycleWritable = !nativeClimate || Boolean(caps.cycleMode);
+  for (const btn of document.querySelectorAll("[data-cycle-mode]")) {
+    btn.disabled = busy || !cycleWritable || climate.cycleMode === null;
+    btn.setAttribute("aria-pressed", String(climate.cycleMode !== null && climate.cycleMode === btn.dataset.cycleMode));
+  }
+
+  const steerBtn = byId("steering-heat-btn");
+  const steerWritable = !nativeClimate || Boolean(caps.steeringHeat);
+  steerBtn.disabled = busy || !steerWritable;
+  steerBtn.setAttribute("aria-pressed", String(Boolean(climate.steeringHeat)));
+  byId("steering-heat-state").textContent = climate.steeringHeat === null ? "—" : (climate.steeringHeat ? "Yoniq" : "O‘chiq");
+
+  const pmSummary = byId("climate-pm-summary");
+  const advisory = byId("pm25-advisory");
+  const advisoryBtn = byId("pm25-enable-recirc");
+  if (nativeVehicle) {
+    const livePm = nativeStatus && nativeStatus.pm25 ? nativeStatus.pm25 : null;
+    pmSummary.textContent = livePm ? livePm.inside + " / " + livePm.outside + " µg/m³" : "—";
+    const highPm = Boolean(livePm && livePm.outside >= 50 && climate.cycleMode === "external" && cycleWritable);
+    advisory.hidden = !highPm;
+    if (highPm) {
+      byId("pm25-advisory-title").textContent = "Tashqi havoda PM2.5 yuqori (" + livePm.outside + "\u00a0µg/m³)";
+    }
+    advisoryBtn.disabled = busy || !cycleWritable;
+    byId("climate-dialog-note").textContent = climateFeedback
+      ? "Iqlim buyrug‘i: " + climateFeedback + "."
+      : "BYD SDK iqlim boshqaruvi faol (shamol, yo‘nalish, aylanish, SYNC, oyna qizdirish). AUTO va rul isitish ushbu modelda faqat o‘qiladi.";
+  } else {
+    pmSummary.textContent = vehicleSdk.pm25.inside + " / " + vehicleSdk.pm25.outside + " µg/m³";
+    const highPm = vehicleSdk.pm25.outside >= 50 && climate.cycleMode === "external";
+    advisory.hidden = !highPm;
+    if (highPm) {
+      byId("pm25-advisory-title").textContent = "Tashqi havoda PM2.5 yuqori (" + vehicleSdk.pm25.outside + "\u00a0µg/m³)";
+    }
+    advisoryBtn.disabled = false;
+  }
+}
+
+function tyreTone(bar, leak) {
+  if (leak || bar < 1.85) return "danger";
+  if (bar < 2.05) return "warn";
+  return "ok";
+}
+
+function renderNativeVehicleStatus() {
+  const alertDot = byId("vehicle-alert-dot");
+  const vehicleTrigger = byId("vehicle-trigger");
+  const envPill = byId("env-pill");
+  const batteryPill = byId("battery-status-pill");
+  const gearBtn = byId("gear-indicator");
+  const s = nativeStatus;
+
+  // Show clean live body + Park-guarded control panel instead of unwired browser demo controls
+  const demoControls = byId("vehicle-controls-demo");
+  const livePanel = byId("vehicle-live-panel");
+  if (demoControls) demoControls.hidden = true;
+  if (livePanel) livePanel.hidden = false;
+  const rightTitle = byId("vehicle-right-title");
+  if (rightTitle) rightTitle.textContent = "Kuzov va haydash holati";
+
+  // Gear indicator & strict Park guard state
+  const gear = s && s.gear ? s.gear : null;
+  const speedKmh = s && typeof s.speedKmh === "number" ? s.speedKmh : null;
+  const inPark = gear === "P" && (speedKmh === null || speedKmh <= 0.5);
+  gearBtn.disabled = true;
+  if (gear) {
+    gearBtn.hidden = false;
+    gearBtn.textContent = gear;
+    gearBtn.dataset.gear = gear;
+    const gLabel = gearNames[gear] || gear;
+    gearBtn.title = "Vites holati: " + gLabel;
+    gearBtn.setAttribute("aria-label", "Vites holati: " + gLabel);
+    byId("park-lock-banner").hidden = inPark;
+    byId("park-gear-name").textContent = gear;
+  } else {
+    gearBtn.hidden = true;
+    byId("park-lock-banner").hidden = true;
+  }
+
+  // Topbar environment pill (live outside temp + PM2.5 when available)
+  const pm = s && s.pm25 ? s.pm25 : null;
+  const hasOutTemp = s && typeof s.outsideTempC === "number";
+  const highPm = Boolean(pm && (pm.inside >= 35 || pm.outside >= 75));
+  const outTempEl = byId("topbar-out-temp");
+  const sepEl = envPill.querySelector(".env-sep");
+  const pmEl = byId("topbar-pm25");
+  if (pm || hasOutTemp) {
+    envPill.hidden = false;
+    if (hasOutTemp) {
+      outTempEl.hidden = false;
+      outTempEl.textContent = (s.outsideTempC > 0 ? "+" : "") + formatVehicleNumber(s.outsideTempC) + "°C";
+    } else {
+      outTempEl.hidden = true;
+    }
+    if (pm) {
+      pmEl.hidden = false;
+      pmEl.textContent = "PM " + pm.inside;
+    } else {
+      pmEl.hidden = true;
+    }
+    if (sepEl) sepEl.hidden = !(pm && hasOutTemp);
+    envPill.dataset.tone = highPm ? "warn" : "ok";
+    const envParts = [];
+    if (hasOutTemp) envParts.push("Tashqi harorat " + formatVehicleNumber(s.outsideTempC) + " daraja");
+    if (pm) envParts.push("salon PM2.5 " + pm.inside + ", tashqi " + pm.outside + " mikrogramm");
+    envPill.setAttribute("aria-label", envParts.join(", "));
+  } else {
+    envPill.hidden = true;
+  }
+
+  // Charging & Consumption (Battery card + Battery dialog)
+  const ch = s && s.charging ? s.charging : null;
+  const cons = s && s.consumption ? s.consumption : null;
+  if (ch && ch.active) {
+    batteryPill.hidden = false;
+    batteryPill.dataset.charging = "true";
+    batteryPill.textContent = ch.powerKw
+      ? (ch.type || "EV") + " · " + formatVehicleNumber(ch.powerKw) + " kW"
+      : (ch.type ? ch.type + " · " : "") + "Zaryadlanmoqda";
+    byId("sdk-charge-state").textContent = (ch.type ? ch.type + " · " : "") + "Zaryadlanmoqda";
+    const powerParts = [];
+    if (ch.powerKw) powerParts.push(formatVehicleNumber(ch.powerKw) + "\u00a0kW");
+    if (Number.isInteger(ch.restMin)) powerParts.push(ch.restMin + "\u00a0daq");
+    byId("sdk-charge-power").textContent = powerParts.length ? powerParts.join(" · ") : "—";
+  } else {
+    if (cons && typeof cons.last50 === "number") {
+      batteryPill.hidden = false;
+      batteryPill.dataset.charging = "false";
+      batteryPill.textContent = formatVehicleNumber(cons.last50) + " kWh/100";
+    } else {
+      batteryPill.hidden = true;
+    }
+    byId("sdk-charge-state").textContent = ch ? (ch.gunConnected ? "Kabel ulangan" : "Ulanmagan") : "—";
+    byId("sdk-charge-power").textContent = "—";
+  }
+
+  const auxV = s && typeof s.auxBatteryV === "number" ? s.auxBatteryV : null;
+  byId("sdk-aux-battery").textContent = auxV !== null
+    ? formatVehicleNumber(auxV) + "\u00a0V · " + (auxV < 12.0 ? "Past kuchlanish" : "Me’yor")
+    : "—";
+  byId("sdk-cons-50").textContent = cons && typeof cons.last50 === "number"
+    ? formatVehicleNumber(cons.last50) + "\u00a0kWh/100\u00a0km" : "—";
+  byId("sdk-cons-total").textContent = cons && typeof cons.totalAvg === "number"
+    ? formatVehicleNumber(cons.totalAvg) + "\u00a0kWh/100\u00a0km" : "—";
+  byId("sdk-energy-total").textContent = cons && typeof cons.totalEnergyKwh === "number"
+    ? formatVehicleNumber(cons.totalEnergyKwh) + "\u00a0kWh" : "—";
+  byId("sdk-drive-time").textContent = cons && typeof cons.drivingHours === "number"
+    ? formatVehicleNumber(cons.drivingHours) + "\u00a0soat" : "—";
+
+  const regenWritable = Boolean(s && s.regenWritable && typeof nativeLauncher.setVehicleRegen === "function");
+  for (const btn of document.querySelectorAll("[data-regen]")) {
+    btn.disabled = vehiclePending || !inPark || !regenWritable;
+    btn.setAttribute("aria-pressed", String(Boolean(s && s.regen && btn.dataset.regen === s.regen)));
+  }
+  const regenLegend = byId("regen-legend");
+  if (regenLegend) {
+    regenLegend.textContent = inPark ? "Rekuperatsiya darajasi (Park)" : "Rekuperatsiya (faqat Park)";
+  }
+
+  const chargeLimitSupported = Boolean(s && s.chargeLimitSupported && typeof nativeLauncher.setVehicleChargeLimit === "function");
+  for (const btn of document.querySelectorAll("[data-charge-limit]")) {
+    btn.disabled = vehiclePending || !inPark || !chargeLimitSupported;
+    btn.setAttribute("aria-pressed", String(Boolean(s && Number.isInteger(s.chargeLimitPct) && Number(btn.dataset.chargeLimit) === s.chargeLimitPct)));
+  }
+  const chargeLimitLegend = byId("charge-limit-legend");
+  if (chargeLimitLegend) {
+    chargeLimitLegend.textContent = chargeLimitSupported
+      ? (inPark ? "Zaryad chegarasi (Park)" : "Zaryad chegarasi (faqat Park)")
+      : "Zaryad chegarasi (ushbu modelda mavjud emas)";
+  }
+
+  // TPMS 4 wheels (live pressure in bar + leak state; no tyre temperature on this firmware)
+  const tpms = s && s.tpms ? s.tpms : null;
+  const posLabels = { fl: "Old chap", fr: "Old o‘ng", rl: "Orqa chap", rr: "Orqa o‘ng" };
+  let worstTone = "ok";
+  const alertPositions = [];
+  let anyTyre = false;
+  for (const pos of ["fl", "fr", "rl", "rr"]) {
+    const w = tpms && tpms[pos] ? tpms[pos] : null;
+    if (w && typeof w.bar === "number") {
+      anyTyre = true;
+      const tone = tyreTone(w.bar, Boolean(w.leak));
+      if (tone === "danger") { worstTone = "danger"; alertPositions.push(posLabels[pos]); }
+      else if (tone === "warn") { if (worstTone !== "danger") worstTone = "warn"; alertPositions.push(posLabels[pos]); }
+      byId("tyre-" + pos).dataset.tone = tone;
+      byId("svg-wheel-" + pos).dataset.tone = tone;
+      byId("tyre-" + pos + "-bar").textContent = formatBar(w.bar) + "\u00a0bar";
+      byId("tyre-" + pos + "-meta").textContent = w.leak ? "Sizish aniqlandi"
+        : tone === "danger" ? "Past bosim" : tone === "warn" ? "Tekshiring" : "Me’yor";
+    } else {
+      byId("tyre-" + pos).dataset.tone = "muted";
+      byId("svg-wheel-" + pos).dataset.tone = "muted";
+      byId("tyre-" + pos + "-bar").textContent = "—";
+      byId("tyre-" + pos + "-meta").textContent = "Ma’lumot yo‘q";
+    }
+  }
+  const overall = byId("tpms-overall-badge");
+  if (!anyTyre) {
+    overall.dataset.tone = "muted";
+    overall.textContent = "Ma’lumot yo‘q";
+  } else {
+    overall.dataset.tone = worstTone;
+    overall.textContent = worstTone === "ok" ? "Barchasi me’yorda"
+      : (alertPositions.length === 1 ? "Diqqat: " + alertPositions[0] : "Tekshiring (" + alertPositions.length + ")");
+  }
+
+  // Bodywork (Doors, Windows, Sunroof) + clean live right-panel summary
+  const body = s && s.body ? s.body : null;
+  const doorsOpen = Boolean(body && body.doorsClosed === false);
+  let doorsLabel = "—";
+  if (body && typeof body.doorsClosed === "boolean") {
+    const openList = Array.isArray(body.openDoors) && body.openDoors.length ? body.openDoors.join(", ") : "Ochiq";
+    doorsLabel = body.doorsClosed ? "Barchasi yopiq" : "Ochiq: " + openList;
+    byId("doors-status").textContent = body.doorsClosed ? "Eshiklar: Yopiq" : "Ochiq: " + openList;
+  } else {
+    byId("doors-status").textContent = "Eshiklar: —";
+  }
+  let windowsLabel = "—";
+  if (body && typeof body.windowsClosed === "boolean") {
+    windowsLabel = body.windowsClosed ? "Barchasi yopiq" : body.openWindowCount + " ta ochiq";
+    byId("windows-status").textContent = body.windowsClosed
+      ? "Oynalar: Yopiq" : "Oynalar: " + body.openWindowCount + " ta ochiq";
+  } else {
+    byId("windows-status").textContent = "Oynalar: —";
+  }
+  let sunroofLabel = "—";
+  if (body && typeof body.sunroofOpen === "boolean") {
+    byId("svg-sunroof").dataset.open = String(body.sunroofOpen);
+    sunroofLabel = body.sunroofOpen ? "Ochiq" : "Yopiq";
+  } else {
+    byId("svg-sunroof").dataset.open = "false";
+  }
+  let powerLabel = "—";
+  if (body && Number.isInteger(body.powerLevel)) {
+    const powerNames = { 0: "O‘chiq", 1: "ACC", 2: "Tayyor (ON)", 3: "Tayyor (ON)" };
+    powerLabel = powerNames[body.powerLevel] || ("Daraja " + body.powerLevel);
+  }
+  const driveLabel = gear
+    ? gear + " (" + (gearNames[gear] || gear) + ")" + (speedKmh !== null ? " · " + formatVehicleNumber(speedKmh) + " km/soat" : "")
+    : "—";
+  const maintVal = vehicleValues && vehicleValues.maintenanceKm && typeof vehicleValues.maintenanceKm.value === "number"
+    ? formatVehicleNumber(vehicleValues.maintenanceKm.value) + "\u00a0km"
+    : "—";
+
+  if (byId("live-doors-val")) byId("live-doors-val").textContent = doorsLabel;
+  if (byId("live-windows-val")) byId("live-windows-val").textContent = windowsLabel;
+  if (byId("live-sunroof-val")) byId("live-sunroof-val").textContent = sunroofLabel;
+  if (byId("live-power-val")) byId("live-power-val").textContent = powerLabel;
+  if (byId("live-drive-val")) byId("live-drive-val").textContent = driveLabel;
+  if (byId("live-maint-val")) byId("live-maint-val").textContent = maintVal;
+  if (byId("vehicle-control-feedback")) {
+    byId("vehicle-control-feedback").textContent = vehicleFeedback
+      ? "Sozlama holati: " + vehicleFeedback + "."
+      : (inPark
+        ? "Kuzov datchiklari jonli o‘qilmoqda. Rekuperatsiyani shu yerdan o‘zgartirishingiz mumkin."
+        : "Harakat holatida: rekuperatsiya faqat P (Park) holatida o‘zgartiriladi.");
+  }
+
+  // Sensor tiles (live 12V, PM2.5, outside temp, key battery when available)
+  if (auxV !== null) {
+    const low12v = auxV < 12.0;
+    byId("sensor-12v").textContent = formatVehicleNumber(auxV) + "\u00a0V";
+    byId("sensor-12v-sub").textContent = low12v ? "Past kuchlanish" : "Me’yor";
+    byId("tile-12v").dataset.tone = low12v ? "warn" : "ok";
+  } else {
+    byId("sensor-12v").textContent = "—";
+    byId("sensor-12v-sub").textContent = "Mavjud emas";
+    byId("tile-12v").dataset.tone = "muted";
+  }
+
+  if (hasOutTemp) {
+    byId("sensor-out-temp").textContent = (s.outsideTempC > 0 ? "+" : "") + formatVehicleNumber(s.outsideTempC) + "°C";
+  } else {
+    byId("sensor-out-temp").textContent = "—";
+  }
+
+  if (s && typeof s.keyBatteryPct === "number") {
+    const lowKey = s.keyBatteryPct < 20 || s.keyBatteryLow === true;
+    byId("sensor-key-bat").textContent = s.keyBatteryPct + "%";
+    byId("sensor-key-sub").textContent = lowKey ? "Past zaryad" : "Yaxshi";
+  } else if (s && typeof s.keyBatteryLow === "boolean") {
+    byId("sensor-key-bat").textContent = s.keyBatteryLow ? "Past" : "Yaxshi";
+    byId("sensor-key-sub").textContent = s.keyBatteryLow ? "Batareyani almashtiring" : "Me’yor";
+  } else {
+    byId("sensor-key-bat").textContent = "—";
+    byId("sensor-key-sub").textContent = "Mavjud emas";
+  }
+  if (pm) {
+    byId("sensor-pm25").textContent = pm.inside + " / " + pm.outside;
+    byId("tile-pm25").dataset.tone = highPm ? "warn" : "ok";
+    byId("sensor-pm25-sub").textContent = (pm.inside >= 35 ? "Salon yuqori" : "Salon toza") + " · µg/m³";
+  } else {
+    byId("sensor-pm25").textContent = "—";
+    byId("tile-pm25").dataset.tone = "muted";
+    byId("sensor-pm25-sub").textContent = "Ma’lumot yo‘q";
+  }
+
+  // Topbar vehicle alert indicator
+  const topAlert = (anyTyre && worstTone === "danger") || doorsOpen ? "danger"
+    : ((anyTyre && worstTone === "warn") || highPm ? "warn" : "");
+  alertDot.hidden = !topAlert;
+  if (topAlert) vehicleTrigger.dataset.alert = topAlert;
+  else vehicleTrigger.removeAttribute("data-alert");
+
+  byId("vehicle-source-info").textContent = s && s.status === "ready"
+    ? "BYD SDK jonli sensorlar va Park-himoyalangan rekuperatsiya boshqaruvi faol."
+    : "BYD SDK sensorlari o‘qilmoqda…";
+  renderClimateDialog();
+}
+
+function refreshVehicleStatus() {
+  const snapshot = nativeLauncher.vehicleStatus();
+  if (snapshot === lastStatusSnapshot) return;
+  try {
+    nativeStatus = JSON.parse(snapshot);
+    lastStatusSnapshot = snapshot;
+    renderNativeVehicleStatus();
+  } catch (invalid) {
+    // Ignore malformed snapshot
+  }
+}
+
+function renderVehicleSdk() {
+  const alertDot = byId("vehicle-alert-dot");
+  const vehicleTrigger = byId("vehicle-trigger");
+  const envPill = byId("env-pill");
+  const batteryPill = byId("battery-status-pill");
+  const gearBtn = byId("gear-indicator");
+
+  if (nativeVehicle) {
+    renderNativeVehicleStatus();
+    return;
+  }
+
+  // Browser sample mode: live interactive BYD SDK simulation
+  const inPark = vehicleSdk.gear === "P";
+  gearBtn.textContent = vehicleSdk.gear;
+  gearBtn.dataset.gear = vehicleSdk.gear;
+  gearBtn.title = "Vites holati: " + gearNames[vehicleSdk.gear];
+  gearBtn.setAttribute("aria-label", "Vites holati: " + gearNames[vehicleSdk.gear] + ". Namunada almashtirish uchun bosing");
+
+  // Topbar environment pill
+  const outSign = vehicleSdk.outsideTempC > 0 ? "+" : "";
+  byId("topbar-out-temp").textContent = outSign + vehicleSdk.outsideTempC + "°C";
+  byId("topbar-pm25").textContent = "PM " + vehicleSdk.pm25.inside;
+  const highOutPm = vehicleSdk.pm25.outside >= 75 || vehicleSdk.pm25.inside >= 35;
+  envPill.dataset.tone = highOutPm ? "warn" : "ok";
+
+  // Battery card & charging details
+  const ch = vehicleSdk.charging;
+  if (ch.active) {
+    batteryPill.textContent = ch.type + " · " + formatVehicleNumber(ch.powerKw) + " kW";
+    batteryPill.dataset.charging = "true";
+    byId("battery-footer-label").textContent = "Qolgan zaryad vaqti";
+    byId("battery-footer-value").textContent = ch.restMin + " daq · " + ch.limitPct + "% gacha";
+    byId("sdk-charge-state").textContent = ch.type + " Tez · Zaryadlanmoqda";
+    byId("sdk-charge-power").textContent = formatVehicleNumber(ch.powerKw) + "\u00a0kW · " + ch.restMin + "\u00a0daq";
+  } else {
+    batteryPill.textContent = formatVehicleNumber(vehicleSdk.consumption.last50) + " kWh/100";
+    batteryPill.dataset.charging = "false";
+    byId("battery-footer-label").textContent = "Oxirgi 100% zaryad";
+    byId("battery-footer-value").textContent = "27.11.2026 · 22:40";
+    byId("sdk-charge-state").textContent = "Ulanmagan";
+    byId("sdk-charge-power").textContent = "—";
+  }
+
+  byId("sdk-aux-battery").textContent = formatVehicleNumber(vehicleSdk.auxBatteryV) + "\u00a0V · Me’yor";
+  byId("sdk-cons-50").textContent = formatVehicleNumber(vehicleSdk.consumption.last50) + "\u00a0kWh/100\u00a0km";
+  byId("sdk-cons-total").textContent = formatVehicleNumber(vehicleSdk.consumption.totalAvg) + "\u00a0kWh/100\u00a0km";
+  byId("sdk-energy-total").textContent = formatVehicleNumber(vehicleSdk.consumption.totalEnergyKwh) + "\u00a0kWh";
+  byId("sdk-drive-time").textContent = formatVehicleNumber(vehicleSdk.consumption.drivingHours) + "\u00a0soat";
+
+  for (const btn of document.querySelectorAll("[data-charge-limit]")) {
+    btn.setAttribute("aria-pressed", String(Number(btn.dataset.chargeLimit) === ch.limitPct));
+  }
+  for (const btn of document.querySelectorAll("[data-regen]")) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.regen === ch.regen));
+  }
+  byId("sim-charging-toggle").setAttribute("aria-pressed", String(ch.active));
+
+  // TPMS 4 tyres
+  const posLabels = { fl: "Old chap", fr: "Old o‘ng", rl: "Orqa chap", rr: "Orqa o‘ng" };
+  let worstTone = "ok";
+  let alertPos = "";
+  for (const pos of ["fl", "fr", "rl", "rr"]) {
+    const t = vehicleSdk.tpms[pos];
+    const tone = tyreTone(t.bar);
+    if (tone === "danger") { worstTone = "danger"; alertPos = posLabels[pos]; }
+    else if (tone === "warn" && worstTone !== "danger") { worstTone = "warn"; alertPos = posLabels[pos]; }
+    byId("tyre-" + pos).dataset.tone = tone;
+    byId("svg-wheel-" + pos).dataset.tone = tone;
+    byId("tyre-" + pos + "-bar").textContent = formatVehicleNumber(t.bar) + "\u00a0bar";
+    const statusTxt = tone === "danger" ? "Past bosim" : tone === "warn" ? "Tekshiring" : "Me’yor";
+    byId("tyre-" + pos + "-meta").textContent = t.temp + "°C · " + statusTxt;
+  }
+
+  const overallBadge = byId("tpms-overall-badge");
+  overallBadge.dataset.tone = worstTone;
+  overallBadge.textContent = worstTone === "ok" ? "Barchasi me’yorda" : "Diqqat: " + alertPos;
+
+  // Topbar vehicle alert indicator
+  const overallAlert = worstTone === "danger" ? "danger" : (worstTone === "warn" || highOutPm ? "warn" : "");
+  alertDot.hidden = !overallAlert;
+  if (overallAlert) vehicleTrigger.dataset.alert = overallAlert;
+  else vehicleTrigger.removeAttribute("data-alert");
+
+  // Chassis & body sensors
+  byId("svg-sunroof").dataset.open = String(vehicleSdk.body.sunroofOpen);
+  byId("doors-status").textContent = "Eshiklar: " + (vehicleSdk.body.doorsClosed ? "Yopiq" : "Ochiq");
+  byId("windows-status").textContent = "Oynalar: " + (vehicleSdk.body.windows === "vent" ? "Shamollatish" : "Yopiq");
+
+  byId("sensor-12v").textContent = formatVehicleNumber(vehicleSdk.auxBatteryV) + "\u00a0V";
+  byId("sensor-pm25").textContent = vehicleSdk.pm25.inside + " / " + vehicleSdk.pm25.outside;
+  byId("tile-pm25").dataset.tone = highOutPm ? "warn" : "ok";
+  byId("sensor-pm25-sub").textContent = (vehicleSdk.pm25.inside >= 35 ? "Salon yuqori" : "Salon toza") + " · µg/m³";
+  byId("sensor-out-temp").textContent = outSign + vehicleSdk.outsideTempC + "°C";
+  byId("sensor-key-bat").textContent = vehicleSdk.keyBatteryPct + "%";
+
+  // Park safety banner & Park-gated controls
+  byId("park-lock-banner").hidden = inPark;
+  byId("park-gear-name").textContent = vehicleSdk.gear;
+  for (const el of document.querySelectorAll("[data-park-only]")) {
+    el.disabled = !inPark;
+  }
+
+  for (const btn of document.querySelectorAll("[data-window-action]")) {
+    btn.setAttribute("aria-pressed", String(vehicleSdk.body.windows === btn.dataset.windowAction));
+  }
+  const sunroofBtn = byId("sunroof-toggle");
+  sunroofBtn.setAttribute("aria-pressed", String(vehicleSdk.body.sunroofOpen));
+  sunroofBtn.textContent = "Lyuk: " + (vehicleSdk.body.sunroofOpen ? "Ochiq" : "Yopiq");
+
+  const mirrorBtn = byId("mirror-fold-btn");
+  mirrorBtn.setAttribute("aria-pressed", String(vehicleSdk.body.mirrorsFolded));
+  byId("mirror-fold-state").textContent = vehicleSdk.body.mirrorsFolded ? "Buklangan" : "Ochiq";
+
+  const wireBtn = byId("wireless-charge-btn");
+  wireBtn.setAttribute("aria-pressed", String(vehicleSdk.body.wirelessCharge));
+  byId("wireless-charge-state").textContent = vehicleSdk.body.wirelessCharge ? "Yoniq" : "O‘chiq";
+
+  const childBtn = byId("child-lock-btn");
+  childBtn.setAttribute("aria-pressed", String(vehicleSdk.body.childLock));
+  byId("child-lock-state").textContent = vehicleSdk.body.childLock ? "Yoqilgan" : "O‘chiq";
+
+  const rotBtn = byId("screen-rotate-btn");
+  rotBtn.setAttribute("aria-pressed", String(vehicleSdk.body.screenPortrait));
+  byId("screen-rotate-state").textContent = vehicleSdk.body.screenPortrait ? "Vertikal" : "Gorizontal";
+
+  // Ambient lighting
+  const amb = vehicleSdk.ambient;
+  const ambBtn = byId("ambient-power-btn");
+  ambBtn.setAttribute("aria-pressed", String(amb.on));
+  ambBtn.innerHTML = (amb.on ? "Yoniq · " : "O‘chiq · ") + '<span id="ambient-pct" class="tabular">' + (amb.on ? amb.brightness : 0) + "%</span>";
+  const ambSlider = byId("ambient-brightness");
+  ambSlider.disabled = !amb.on;
+  ambSlider.value = amb.brightness;
+  ambSlider.style.setProperty("--played", amb.brightness + "%");
+  ambSlider.setAttribute("aria-valuetext", amb.brightness + " foiz");
+  for (const sw of document.querySelectorAll("[data-ambient-color]")) {
+    sw.disabled = !amb.on;
+    sw.setAttribute("aria-pressed", String(amb.on && amb.color === sw.dataset.ambientColor));
+  }
+
+  // Simulation chips
+  byId("sim-tpms-alert").setAttribute("aria-pressed", String(vehicleSdk.tpmsAlertSim));
+  byId("sim-drive-mode").setAttribute("aria-pressed", String(!inPark));
+  byId("sim-smog-mode").setAttribute("aria-pressed", String(vehicleSdk.smogSim));
+  renderClimateDialog();
 }
 
 function refreshClimate() {
@@ -159,11 +750,30 @@ function refreshClimate() {
   climateStatus = packet.status;
   climate.ac = Number.isInteger(packet.power) ? packet.power === 1 : null;
   climate.temperature = available(packet.temperature);
-  climate.unit = packet.unit;
-  climate.min = packet.min;
-  climate.max = packet.max;
+  climate.unit = packet.unit || climate.unit;
+  climate.min = Number.isInteger(packet.min) ? packet.min : climate.min;
+  climate.max = Number.isInteger(packet.max) ? packet.max : climate.max;
   climate.seats.driver = { heat: available(packet.driverHeat), cool: available(packet.driverVent) };
   climate.seats.passenger = { heat: available(packet.passengerHeat), cool: available(packet.passengerVent) };
+  climate.fanLevel = available(packet.fanLevel);
+  climate.windMode = typeof packet.windMode === "string" ? packet.windMode : null;
+  climate.cycleMode = typeof packet.cycleMode === "string" ? packet.cycleMode : null;
+  climate.sync = typeof packet.sync === "boolean" ? packet.sync : null;
+  climate.frontDefrost = typeof packet.frontDefrost === "boolean" ? packet.frontDefrost : null;
+  climate.rearDefrost = typeof packet.rearDefrost === "boolean" ? packet.rearDefrost : null;
+  climate.steeringHeat = typeof packet.steeringHeat === "boolean" ? packet.steeringHeat : null;
+  if (packet.capabilities && typeof packet.capabilities === "object") {
+    climate.capabilities = {
+      windLevel: Boolean(packet.capabilities.windLevel),
+      windMode: Boolean(packet.capabilities.windMode),
+      cycleMode: Boolean(packet.capabilities.cycleMode),
+      sync: Boolean(packet.capabilities.sync),
+      frontDefrost: Boolean(packet.capabilities.frontDefrost),
+      rearDefrost: Boolean(packet.capabilities.rearDefrost),
+      auto: Boolean(packet.capabilities.auto),
+      steeringHeat: Boolean(packet.capabilities.steeringHeat),
+    };
+  }
   lastClimateSnapshot = snapshot;
   renderClimate();
 }
@@ -191,10 +801,164 @@ window.finishClimateCommand = (result) => {
   }
 };
 
+function sendVehicleCommand(send) {
+  if (vehiclePending) return;
+  clearTimeout(vehicleFeedbackTimer);
+  vehicleFeedback = "";
+  vehiclePending = true;
+  renderVehicleSdk();
+  send();
+}
+
+window.finishVehicleCommand = (result) => {
+  vehiclePending = false;
+  if (nativeVehicleStatus) refreshVehicleStatus();
+  vehicleFeedback = climateErrors[result] || "";
+  announce(vehicleFeedback || "Sozlama tasdiqlandi.");
+  renderVehicleSdk();
+  if (vehicleFeedback) {
+    vehicleFeedbackTimer = setTimeout(() => {
+      vehicleFeedback = "";
+      renderVehicleSdk();
+    }, 5000);
+  }
+};
+
 function requestMapLayout() {
   if (mapLayoutPending) return;
   mapLayoutPending = true;
   requestAnimationFrame(layoutMap);
+}
+
+function latLonToWorldPx(lat, lon, zoom) {
+  const n = Math.pow(2, zoom) * 256;
+  const clampedLat = Math.max(-85.0511, Math.min(85.0511, lat));
+  const rad = clampedLat * Math.PI / 180;
+  const x = (lon + 180) / 360 * n;
+  const y = (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2 * n;
+  return { x: x, y: y };
+}
+
+function renderLiveMap() {
+  if (!nativeLocation) return;
+  const layer = byId("live-map-layer");
+  const container = byId("live-map-tiles");
+  const carEl = byId("live-map-car");
+  if (!layer || !container || !carEl) return;
+  layer.hidden = false;
+
+  const width = mapView.clientWidth;
+  const height = mapView.clientHeight;
+  if (!width || !height) return;
+
+  const z = Math.max(11, Math.min(18, Math.round(liveMap.zoom)));
+  const maxTile = Math.pow(2, z);
+  const centerWorld = latLonToWorldPx(liveMap.lat, liveMap.lon, z);
+  const viewCenterX = centerWorld.x - liveMap.panX;
+  const viewCenterY = centerWorld.y - liveMap.panY;
+  const topLeftX = viewCenterX - width / 2;
+  const topLeftY = viewCenterY - height / 2;
+
+  const minTx = Math.floor(topLeftX / 256) - 1;
+  const maxTx = Math.floor((topLeftX + width) / 256) + 1;
+  const minTy = Math.max(0, Math.floor(topLeftY / 256) - 1);
+  const maxTy = Math.min(maxTile - 1, Math.floor((topLeftY + height) / 256) + 1);
+  const stylePath = settings.theme === "light" ? "rastertiles/voyager" : "dark_all";
+  const hosts = ["a", "b", "c", "d"];
+  const visibleKeys = new Set();
+
+  for (let ty = minTy; ty <= maxTy; ty++) {
+    for (let tx = minTx; tx <= maxTx; tx++) {
+      const wrapTx = ((tx % maxTile) + maxTile) % maxTile;
+      const key = stylePath + "/" + z + "/" + tx + "/" + ty;
+      visibleKeys.add(key);
+      let img = liveMap.tiles.get(key);
+      if (!img) {
+        img = document.createElement("img");
+        img.className = "live-map-tile";
+        img.alt = "";
+        img.draggable = false;
+        img.decoding = "async";
+        img.addEventListener("load", function () { this.classList.add("loaded"); });
+        const host = hosts[(wrapTx + ty) % hosts.length];
+        img.src = "https://" + host + ".basemaps.cartocdn.com/" + stylePath + "/" + z + "/" + wrapTx + "/" + ty + ".png";
+        container.appendChild(img);
+        liveMap.tiles.set(key, img);
+      }
+      const px = Math.round(tx * 256 - topLeftX);
+      const py = Math.round(ty * 256 - topLeftY);
+      img.style.transform = "translate(" + px + "px," + py + "px)";
+    }
+  }
+
+  for (const [key, img] of liveMap.tiles.entries()) {
+    if (!visibleKeys.has(key)) {
+      if (img.parentNode) img.parentNode.removeChild(img);
+      liveMap.tiles.delete(key);
+    }
+  }
+
+  const carScreenX = Math.round(centerWorld.x - topLeftX);
+  const carScreenY = Math.round(centerWorld.y - topLeftY);
+  carEl.style.left = carScreenX + "px";
+  carEl.style.top = carScreenY + "px";
+  carEl.style.transform = "rotate(" + Math.round(liveMap.bearing) + "deg)";
+}
+
+function updateNativeMapOverlays() {
+  if (!nativeLocation) return;
+  const loc = nativeLocationState;
+  const turnBtn = byId("map-turn-btn");
+  const destBtn = byId("map-dest-btn");
+  const credit = byId("map-credit");
+  if (credit) credit.textContent = "Jonli xarita · © OSM · CARTO";
+  if (destBtn) {
+    destBtn.removeAttribute("data-dialog");
+    destBtn.dataset.service = "map";
+    byId("destination-name").textContent = currentMapApp();
+    byId("destination-meta").textContent = "To‘liq navigatsiyani ochish";
+  }
+  if (turnBtn) {
+    byId("turn-icon").textContent = "my_location";
+    if (!loc || !loc.permissionGranted) {
+      byId("turn-distance").textContent = "GPS ruxsati";
+      byId("turn-street").textContent = "Joylashuvni yoqish uchun bosing";
+    } else if (loc.hasFix) {
+      const spd = nativeStatus && typeof nativeStatus.speedKmh === "number"
+        ? nativeStatus.speedKmh
+        : (typeof loc.speedKmh === "number" ? loc.speedKmh : 0);
+      byId("turn-distance").textContent = formatVehicleNumber(spd) + "\u00a0km/soat";
+      byId("turn-street").textContent = "GPS jonli · " + loc.lat.toFixed(4) + ", " + loc.lon.toFixed(4);
+    } else {
+      byId("turn-distance").textContent = "GPS qidirilmoqda";
+      byId("turn-street").textContent = "Toshkent markazi ko‘rsatilmoqda";
+    }
+  }
+}
+
+function refreshNativeLocation() {
+  if (!nativeLocation) return;
+  const snapshot = nativeLauncher.locationSnapshot();
+  if (snapshot === lastLocationSnapshot) return;
+  try {
+    nativeLocationState = JSON.parse(snapshot);
+    lastLocationSnapshot = snapshot;
+    if (nativeLocationState.hasFix && typeof nativeLocationState.lat === "number" && typeof nativeLocationState.lon === "number") {
+      liveMap.lat = nativeLocationState.lat;
+      liveMap.lon = nativeLocationState.lon;
+      if (typeof nativeLocationState.bearing === "number") {
+        liveMap.bearing = nativeLocationState.bearing;
+      }
+      if (liveMap.following) {
+        liveMap.panX = 0;
+        liveMap.panY = 0;
+      }
+    }
+    updateNativeMapOverlays();
+    renderLiveMap();
+  } catch (invalid) {
+    // Ignore malformed snapshot
+  }
 }
 
 function layoutMap() {
@@ -207,6 +971,7 @@ function layoutMap() {
   const x = (width - atlasSize.width * scale) / 2 + mapState.x;
   const y = (height - atlasSize.height * scale) / 2 + mapState.y;
   mapScene.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+  if (nativeLocation) renderLiveMap();
 }
 
 function renderMapLabels() {
@@ -249,7 +1014,125 @@ function updateProgress() {
   seek.setAttribute("aria-valuetext", formatTrackTime(player.seconds) + " / " + formatTrackTime(duration));
 }
 
+function renderNativeMedia() {
+  const m = nativeMediaState;
+  const appBtn = byId("music-app-name");
+  const titleEl = byId("track-title");
+  const artistEl = byId("track-artist");
+  const coverEl = byId("track-cover");
+  const artEl = byId("track-art");
+  const seek = byId("seek");
+  const playBtn = byId("toggle-play");
+  const progEl = byId("progress-time");
+  const durEl = byId("duration-time");
+
+  coverEl.dataset.track = "0";
+  if (m && m.active) {
+    if (appBtn) appBtn.textContent = m.appLabel || "Yandex Music";
+    titleEl.textContent = m.title || m.appLabel || "Musiqa";
+    artistEl.textContent = m.artist || (m.playing ? "Ijro etilmoqda" : "Pauzada");
+    if (m.artDataUrl && artEl) {
+      if (artEl.src !== m.artDataUrl) artEl.src = m.artDataUrl;
+      artEl.hidden = false;
+    } else if (artEl) {
+      artEl.hidden = true;
+    }
+    const dur = typeof m.durationSec === "number" && m.durationSec > 0 ? m.durationSec : 0;
+    const pos = typeof m.positionSec === "number" && m.positionSec >= 0 ? m.positionSec : 0;
+    const clampedPos = dur > 0 ? Math.min(dur, pos) : 0;
+    seek.max = dur > 0 ? dur : 1;
+    seek.value = clampedPos;
+    seek.disabled = !m.canSeek || dur <= 0;
+    seek.style.setProperty("--played", dur > 0 ? (100 * clampedPos / dur) + "%" : "0%");
+    progEl.textContent = dur > 0 ? formatTrackTime(clampedPos) : "—";
+    durEl.textContent = dur > 0 ? formatTrackTime(dur) : "—";
+    seek.setAttribute("aria-valuetext", dur > 0 ? formatTrackTime(clampedPos) + " / " + formatTrackTime(dur) : "—");
+    playBtn.setAttribute("aria-label", m.playing ? "Pauza" : "Ijro etish");
+    playBtn.firstElementChild.textContent = m.playing ? "pause" : "play_arrow";
+  } else {
+    if (appBtn) appBtn.textContent = "Yandex Music";
+    if (artEl) artEl.hidden = true;
+    const granted = Boolean(m && m.permissionGranted);
+    titleEl.textContent = "Yandex Music";
+    artistEl.textContent = granted ? "Boshlash uchun ▶ bosing" : "Ruxsat uchun: Sozlamalar";
+    seek.max = 1;
+    seek.value = 0;
+    seek.disabled = true;
+    seek.style.setProperty("--played", "0%");
+    progEl.textContent = "—";
+    durEl.textContent = "—";
+    seek.setAttribute("aria-valuetext", "—");
+    playBtn.setAttribute("aria-label", "Ijro etish");
+    playBtn.firstElementChild.textContent = "play_arrow";
+  }
+}
+
+function refreshNativeMedia() {
+  if (!nativeMedia) return;
+  const snapshot = nativeLauncher.mediaSnapshot();
+  if (snapshot === lastMediaSnapshot) return;
+  try {
+    nativeMediaState = JSON.parse(snapshot);
+    lastMediaSnapshot = snapshot;
+    renderNativeMedia();
+  } catch (invalid) {
+    // Ignore malformed snapshot
+  }
+}
+
+function sendMediaControl(action, seekMs) {
+  if (!nativeMedia || typeof nativeLauncher.mediaControl !== "function") return false;
+  const ok = nativeLauncher.mediaControl(action, seekMs || 0);
+  setTimeout(() => { lastMediaSnapshot = null; refreshNativeMedia(); }, 250);
+  setTimeout(() => { lastMediaSnapshot = null; refreshNativeMedia(); }, 750);
+  return ok;
+}
+
+function refreshInstalledApps() {
+  if (!nativeApps) return;
+  const snapshot = nativeLauncher.installedApps();
+  if (snapshot === lastAppsSnapshot) return;
+  try {
+    const data = JSON.parse(snapshot);
+    lastAppsSnapshot = snapshot;
+
+    const notifBtn = byId("notification-access-btn");
+    const notifLabel = byId("notification-access-label");
+    if (notifBtn && notifLabel) {
+      notifBtn.hidden = false;
+      notifLabel.textContent = data.notificationAccess
+        ? "Musiqa metama’lumotlari (Yoqilgan)"
+        : "Musiqa metama’lumotlari (Ruxsat berish)";
+    }
+
+    const section = byId("installed-apps-section");
+    const grid = byId("installed-apps-grid");
+    const countEl = byId("installed-apps-count");
+    const apps = Array.isArray(data.apps) ? data.apps : [];
+    if (section && grid && countEl) {
+      countEl.textContent = String(apps.length);
+      section.hidden = apps.length === 0;
+      grid.textContent = "";
+      for (const app of apps) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "installed-app-chip";
+        chip.textContent = app.label || app.packageName;
+        chip.dataset.launchPkg = app.packageName;
+        chip.title = app.packageName;
+        grid.appendChild(chip);
+      }
+    }
+  } catch (invalid) {
+    // Ignore malformed snapshot
+  }
+}
+
 function updateTrack() {
+  if (nativeMedia) {
+    renderNativeMedia();
+    return;
+  }
   byId("track-title").textContent = tracks[player.index].title;
   byId("track-cover").dataset.track = String(player.index);
   const button = byId("toggle-play");
@@ -281,6 +1164,14 @@ function updateDestination(id) {
 }
 
 function changeZoom(change) {
+  if (nativeLocation) {
+    const step = change > 0 ? 1 : change < 0 ? -1 : 0;
+    liveMap.zoom = Math.min(18, Math.max(11, liveMap.zoom + step));
+    byId("zoom-in").disabled = liveMap.zoom >= 18;
+    byId("zoom-out").disabled = liveMap.zoom <= 11;
+    requestMapLayout();
+    return;
+  }
   mapState.zoom = Math.min(2.2, Math.max(0.8, Math.round((mapState.zoom + change) * 100) / 100));
   byId("zoom-in").disabled = mapState.zoom === 2.2;
   byId("zoom-out").disabled = mapState.zoom === 0.8;
@@ -288,6 +1179,14 @@ function changeZoom(change) {
 }
 
 function recenterMap() {
+  if (nativeLocation) {
+    liveMap.panX = 0;
+    liveMap.panY = 0;
+    liveMap.following = true;
+    liveMap.zoom = 15;
+    changeZoom(0);
+    return;
+  }
   mapState.x = 0;
   mapState.y = 0;
   mapState.zoom = 1;
@@ -310,6 +1209,13 @@ function setMapExpanded(expanded) {
 }
 
 function shiftMap(dx, dy) {
+  if (nativeLocation) {
+    liveMap.following = false;
+    liveMap.panX += dx;
+    liveMap.panY += dy;
+    requestMapLayout();
+    return;
+  }
   const limitX = mapView.clientWidth * .65;
   const limitY = mapView.clientHeight * .65;
   mapState.x = Math.max(-limitX, Math.min(limitX, mapState.x + dx));
@@ -323,6 +1229,10 @@ function present(dialogName, trigger) {
   if (previous === next) return;
   if (!previous) dialogOpener = trigger || document.activeElement;
   if (previous) previous.close();
+  if (nativeApps && (dialogName === "apps" || dialogName === "settings")) {
+    lastAppsSnapshot = null;
+    refreshInstalledApps();
+  }
   next.showModal();
 }
 
@@ -363,12 +1273,31 @@ function showLauncherAppError(key, message) {
 }
 
 function openService(key, trigger) {
-  if (nativeLauncher && (key === "android-auto" || key === "byd")) {
+  if (nativeLauncher && (key === "android-auto" || key === "byd" || key === "music" || key === "map")) {
+    const fromDestinations = Boolean(trigger && trigger.closest && trigger.closest("#destinations-dialog"));
     const dialog = document.querySelector("dialog[open]");
     if (dialog) dialog.close();
-    if (key === "android-auto") nativeLauncher.openDiAuto();
-    else nativeLauncher.openBydHome();
-    return;
+    if (key === "android-auto") {
+      nativeLauncher.openDiAuto();
+      return;
+    }
+    if (key === "byd") {
+      nativeLauncher.openBydHome();
+      return;
+    }
+    if (key === "music" && typeof nativeLauncher.openMusic === "function") {
+      nativeLauncher.openMusic();
+      return;
+    }
+    if (key === "map" && typeof nativeLauncher.openMap === "function") {
+      if (fromDestinations) {
+        const dest = destinations[mapState.destination];
+        nativeLauncher.openMap(settings.provider, dest.query || dest.name, dest.lat || 0, dest.lon || 0);
+      } else {
+        nativeLauncher.openMap(settings.provider, "", 0, 0);
+      }
+      return;
+    }
   }
   showService(key, trigger);
 }
@@ -377,7 +1306,97 @@ function respondToCommand(raw) {
   const command = raw.trim().normalize("NFKC").toLocaleLowerCase("uz").replace(/[‘’ʻʼ']/g, "");
   let response;
 
-  if (command.includes("zaryad") || command.includes("batareya")) {
+  if (command.includes("chegara") || command.includes("80 foiz") || command.includes("90 foiz")) {
+    if (nativeVehicle) {
+      response = "Zaryad chegarasini o‘zgartirish keyingi APK bosqichida ulanadi.";
+    } else {
+      const target = command.includes("80") ? 80 : command.includes("100") ? 100 : 90;
+      vehicleSdk.charging.limitPct = target;
+      renderVehicleSdk();
+      response = "Zaryad chegarasi " + target + " foizga o‘rnatildi.";
+    }
+  } else if (command.includes("shina") || command.includes("bosim") || command.includes("tpms")) {
+    if (nativeVehicle) {
+      const tpms = nativeStatus && nativeStatus.tpms ? nativeStatus.tpms : null;
+      if (tpms && tpms.fl && tpms.fr && tpms.rl && tpms.rr) {
+        response = "Shina bosimi: old " + formatBar(tpms.fl.bar) + " / " + formatBar(tpms.fr.bar)
+          + " bar, orqa " + formatBar(tpms.rl.bar) + " / " + formatBar(tpms.rr.bar) + " bar.";
+      } else {
+        response = "Shina bosimi ma’lumoti hali mavjud emas.";
+      }
+    } else {
+      const t = vehicleSdk.tpms;
+      const low = t.rr.bar < 2.0 ? " Diqqat: orqa o‘ng shina bosimi past!" : " Barcha shinalar me’yorda.";
+      response = "Namuna shina bosimi: old " + formatVehicleNumber(t.fl.bar) + " / " + formatVehicleNumber(t.fr.bar)
+        + " bar, orqa " + formatVehicleNumber(t.rl.bar) + " / " + formatVehicleNumber(t.rr.bar) + " bar." + low;
+    }
+  } else if (command.includes("havo") || command.includes("pm2") || command.includes("pm 2")) {
+    if (nativeVehicle) {
+      const pm = nativeStatus && nativeStatus.pm25 ? nativeStatus.pm25 : null;
+      response = pm
+        ? "Havo sifati: salonda PM2.5 " + pm.inside + ", tashqarida " + pm.outside + " µg/m³."
+        : "PM2.5 havo sifati ma’lumoti hali mavjud emas.";
+    } else {
+      response = "Havo sifati: salonda PM2.5 " + vehicleSdk.pm25.inside + ", tashqarida " + vehicleSdk.pm25.outside
+        + " µg/m³. Havo aylanishi: " + (climate.cycleMode === "internal" ? "ichki aylanish." : "tashqi havo.");
+    }
+  } else if (command.includes("ichki aylanish") || command.includes("aylanish")) {
+    if (nativeClimate) {
+      if (typeof nativeLauncher.setClimateCycleMode === "function") {
+        sendClimateCommand(() => nativeLauncher.setClimateCycleMode("internal"));
+        response = "Ichki aylanish buyrug‘i yuborildi.";
+      } else {
+        response = "Ichki aylanish boshqaruvi mavjud emas.";
+      }
+    } else {
+      climate.cycleMode = "internal";
+      renderClimate();
+      response = "Salon havosi ichki aylanish rejimiga o‘tkazildi.";
+    }
+  } else if (command.includes("rul") && command.includes("isit")) {
+    if (nativeClimate) {
+      response = "Ushbu modelda rul isitish boshqaruvi zavod SDK’da mavjud emas.";
+    } else {
+      climate.steeringHeat = true;
+      renderClimate();
+      response = "Rul isitish yoqildi.";
+    }
+  } else if (command.includes("trip") || command.includes("safar")) {
+    if (vehicleValues !== null) {
+      const t1 = vehicleValues.trip1Km;
+      const t2 = vehicleValues.trip2Km;
+      if (t1 || t2) {
+        const parts = [];
+        if (t1) parts.push("Trip 1: " + formatVehicleNumber(t1.value) + " kilometr");
+        if (t2) parts.push("Trip 2: " + formatVehicleNumber(t2.value) + " kilometr");
+        response = parts.join(", ") + ".";
+      } else {
+        response = "Safar masofasi ma’lumoti hali mavjud emas.";
+      }
+    } else {
+      response = "Namuna: Trip 1 " + formatVehicleNumber(mileageSamples.STATISTIC_DD_MILEAGE1)
+        + " kilometr, Trip 2 " + formatVehicleNumber(mileageSamples.STATISTIC_DD_MILEAGE2) + " kilometr.";
+    }
+  } else if (command.includes("12 volt") || command.includes("12v")) {
+    if (nativeVehicle) {
+      const auxV = nativeStatus && typeof nativeStatus.auxBatteryV === "number" ? nativeStatus.auxBatteryV : null;
+      response = auxV !== null
+        ? "12V akkumulyator: " + formatVehicleNumber(auxV) + " volt."
+        : "12V akkumulyator ma’lumoti mavjud emas.";
+    } else {
+      response = "Namuna: 12V akkumulyator " + formatVehicleNumber(vehicleSdk.auxBatteryV) + " volt, holati me’yorda.";
+    }
+  } else if (command.includes("oyna") && command.includes("yop")) {
+    if (nativeVehicle) {
+      response = "Oynalarni boshqarish keyingi APK bosqichida ulanadi.";
+    } else if (vehicleSdk.gear !== "P") {
+      response = "Oynalarni yopish uchun avtomobil Park (P) holatida bo‘lishi kerak.";
+    } else {
+      vehicleSdk.body.windows = "close";
+      renderVehicleSdk();
+      response = "Barcha oynalar yopildi.";
+    }
+  } else if (command.includes("zaryad") || command.includes("batareya")) {
     if (vehicleValues === null) {
       response = "Namuna: zaryad 97 foiz, qolgan masofa 465 kilometr.";
     } else {
@@ -388,23 +1407,57 @@ function respondToCommand(raw) {
       if (range) answers.push(`${range.stale ? "So‘nggi ma’lum " : ""}qolgan masofa ${formatVehicleNumber(range.value)} kilometr.`);
       response = answers.join(" ") || "Avtomobilning zaryad ma’lumoti mavjud emas.";
     }
-  } else if (command.includes("ekopark")) {
-    updateDestination("park");
+  } else if (command.includes("ekopark") || command.includes("tashkent city") || command.includes("amir temur")) {
+    const destId = command.includes("ekopark") ? "park" : command.includes("amir temur") ? "square" : "city";
+    updateDestination(destId);
     recenterMap();
-    response = "Ekopark uchun namuna marshruti tanlandi.";
+    const dest = destinations[destId];
+    if (nativeLauncher && typeof nativeLauncher.openMap === "function") {
+      nativeLauncher.openMap(settings.provider, dest.query || dest.name, dest.lat || 0, dest.lon || 0);
+      response = currentMapApp() + " orqali " + dest.name + " manziliga marshrut ochildi.";
+    } else {
+      response = dest.name + " uchun namuna marshruti tanlandi.";
+    }
   } else if (command.includes("keyingi")) {
-    switchTrack(1);
-    response = "Tanlandi: " + tracks[player.index].title + ".";
+    if (nativeMedia) {
+      sendMediaControl("next", 0);
+      response = "Keyingi qo‘shiqqa o‘tkazildi.";
+    } else {
+      switchTrack(1);
+      response = "Tanlandi: " + tracks[player.index].title + ".";
+    }
+  } else if (command.includes("oldingi")) {
+    if (nativeMedia) {
+      sendMediaControl("previous", 0);
+      response = "Oldingi qo‘shiqqa qaytarildi.";
+    } else {
+      switchTrack(-1);
+      response = "Tanlandi: " + tracks[player.index].title + ".";
+    }
   } else if (command.includes("xarita") && command.includes("och")) {
     openService("map");
     return;
   } else if (command.includes("musiqa") && command.includes("och")) {
     openService("music");
     return;
-  } else if (command.includes("pauza")) {
-    player.playing = false;
-    updateTrack();
-    response = "Namuna ijrosi pauzada.";
+  } else if (command.includes("pauza") || command.includes("toxtat")) {
+    if (nativeMedia) {
+      sendMediaControl("pause", 0);
+      response = "Musiqa pauzaga qo‘yildi.";
+    } else {
+      player.playing = false;
+      updateTrack();
+      response = "Namuna ijrosi pauzada.";
+    }
+  } else if (command.includes("musiqa") && (command.includes("qoy") || command.includes("davom"))) {
+    if (nativeMedia) {
+      sendMediaControl("play", 0);
+      response = "Musiqa ijro etilmoqda.";
+    } else {
+      player.playing = true;
+      updateTrack();
+      response = "Namuna ijrosi davom etmoqda.";
+    }
   } else {
     response = "Buyruq tanilmadi.";
   }
@@ -416,9 +1469,20 @@ document.addEventListener("click", (event) => {
   const button = event.target.closest("button");
   if (!button) return;
 
+  if (button.id === "map-turn-btn" && nativeLocation && nativeLocationState && !nativeLocationState.permissionGranted
+      && typeof nativeLauncher.requestLocationPermission === "function") {
+    nativeLauncher.requestLocationPermission();
+    return;
+  }
   if (button.hasAttribute("data-close")) button.closest("dialog").close();
   if (button.dataset.dialog) present(button.dataset.dialog, button);
   if (button.dataset.service) openService(button.dataset.service, button);
+  if (button.dataset.launchPkg && nativeLauncher && typeof nativeLauncher.launchApp === "function") {
+    const dialog = button.closest("dialog");
+    if (dialog) dialog.close();
+    nativeLauncher.launchApp(button.dataset.launchPkg);
+    return;
+  }
   if (button.dataset.destination) {
     updateDestination(button.dataset.destination);
     recenterMap();
@@ -449,6 +1513,14 @@ byId("settings-dialog").addEventListener("change", (event) => {
     applyPreferences();
   }
 });
+
+if (nativeLauncher && typeof nativeLauncher.openNotificationAccessSettings === "function") {
+  const notifBtn = byId("notification-access-btn");
+  if (notifBtn) {
+    notifBtn.hidden = false;
+    notifBtn.addEventListener("click", () => nativeLauncher.openNotificationAccessSettings());
+  }
+}
 
 if (nativeLauncher && typeof nativeLauncher.showDiagnostics === "function") {
   const diagnostics = byId("adb-diagnostics");
@@ -496,19 +1568,319 @@ for (const button of seatButtons) {
   });
 }
 
+// Extended Climate Dialog controls (BYDAutoAcDevice / BYDAutoSettingDevice)
+for (const button of document.querySelectorAll("[data-ac-toggle]")) {
+  button.addEventListener("click", () => {
+    const key = button.dataset.acToggle;
+    if (nativeClimate) {
+      if (key === "sync" && typeof nativeLauncher.setClimateSync === "function") {
+        sendClimateCommand(() => nativeLauncher.setClimateSync(!climate.sync));
+      } else if (key === "frontDefrost" && typeof nativeLauncher.setClimateDefrost === "function") {
+        sendClimateCommand(() => nativeLauncher.setClimateDefrost(1, !climate.frontDefrost));
+      } else if (key === "rearDefrost" && typeof nativeLauncher.setClimateDefrost === "function") {
+        sendClimateCommand(() => nativeLauncher.setClimateDefrost(2, !climate.rearDefrost));
+      }
+      return;
+    }
+    climate[key] = !climate[key];
+    if (key === "frontDefrost" && climate.frontDefrost) climate.auto = false;
+    renderClimate();
+    announce(button.textContent.trim() + ": " + (climate[key] ? "yoqildi." : "o‘chirildi."));
+  });
+}
+
+byId("fan-down").addEventListener("click", () => {
+  if (!climate.ac || climate.fanLevel === null || climate.fanLevel <= 1) return;
+  const target = Math.max(1, climate.fanLevel - 1);
+  if (nativeClimate) {
+    if (typeof nativeLauncher.setClimateWindLevel === "function") {
+      sendClimateCommand(() => nativeLauncher.setClimateWindLevel(target));
+    }
+    return;
+  }
+  climate.fanLevel = target;
+  climate.auto = false;
+  renderClimate();
+  announce("Ventilyator tezligi " + climate.fanLevel + ".");
+});
+
+byId("fan-up").addEventListener("click", () => {
+  if (!climate.ac || climate.fanLevel === null || climate.fanLevel >= 7) return;
+  const target = Math.min(7, climate.fanLevel + 1);
+  if (nativeClimate) {
+    if (typeof nativeLauncher.setClimateWindLevel === "function") {
+      sendClimateCommand(() => nativeLauncher.setClimateWindLevel(target));
+    }
+    return;
+  }
+  climate.fanLevel = target;
+  climate.auto = false;
+  renderClimate();
+  announce("Ventilyator tezligi " + climate.fanLevel + ".");
+});
+
+for (const bar of document.querySelectorAll("[data-fan]")) {
+  bar.addEventListener("click", () => {
+    if (!climate.ac) return;
+    const target = Number(bar.dataset.fan);
+    if (nativeClimate) {
+      if (typeof nativeLauncher.setClimateWindLevel === "function") {
+        sendClimateCommand(() => nativeLauncher.setClimateWindLevel(target));
+      }
+      return;
+    }
+    climate.fanLevel = target;
+    climate.auto = false;
+    renderClimate();
+    announce("Ventilyator tezligi " + climate.fanLevel + ".");
+  });
+}
+
+for (const button of document.querySelectorAll("[data-wind-mode]")) {
+  button.addEventListener("click", () => {
+    if (!climate.ac) return;
+    const target = button.dataset.windMode;
+    if (nativeClimate) {
+      if (typeof nativeLauncher.setClimateWindMode === "function") {
+        sendClimateCommand(() => nativeLauncher.setClimateWindMode(target));
+      }
+      return;
+    }
+    climate.windMode = target;
+    climate.auto = false;
+    renderClimate();
+    announce("Havo yo‘nalishi: " + button.textContent.trim() + ".");
+  });
+}
+
+for (const button of document.querySelectorAll("[data-cycle-mode]")) {
+  button.addEventListener("click", () => {
+    const target = button.dataset.cycleMode;
+    if (nativeClimate) {
+      if (typeof nativeLauncher.setClimateCycleMode === "function") {
+        sendClimateCommand(() => nativeLauncher.setClimateCycleMode(target));
+      }
+      return;
+    }
+    climate.cycleMode = target;
+    if (!nativeVehicle && vehicleSdk.smogSim) {
+      vehicleSdk.pm25.inside = climate.cycleMode === "internal" ? 16 : 44;
+      renderVehicleSdk();
+    } else {
+      renderClimate();
+    }
+    announce(climate.cycleMode === "internal" ? "Ichki aylanish yoqildi." : "Tashqi havo rejimi tanlandi.");
+  });
+}
+
+byId("pm25-enable-recirc").addEventListener("click", () => {
+  if (nativeClimate) {
+    if (typeof nativeLauncher.setClimateCycleMode === "function") {
+      sendClimateCommand(() => nativeLauncher.setClimateCycleMode("internal"));
+    }
+    return;
+  }
+  climate.cycleMode = "internal";
+  if (!nativeVehicle) {
+    vehicleSdk.pm25.inside = vehicleSdk.smogSim ? 16 : 14;
+    renderVehicleSdk();
+  } else {
+    renderClimate();
+  }
+  announce("PM2.5 uchun ichki aylanish yoqildi.");
+});
+
+byId("steering-heat-btn").addEventListener("click", () => {
+  if (nativeClimate) return;
+  climate.steeringHeat = !climate.steeringHeat;
+  renderClimate();
+  announce(climate.steeringHeat ? "Rul isitish yoqildi." : "Rul isitish o‘chirildi.");
+});
+
+// Vehicle SDK controls & simulation triggers
+byId("gear-indicator").addEventListener("click", () => {
+  if (nativeVehicle) return;
+  const idx = gearOrder.indexOf(vehicleSdk.gear);
+  vehicleSdk.gear = gearOrder[(idx + 1) % gearOrder.length];
+  renderVehicleSdk();
+  announce("Vites: " + gearNames[vehicleSdk.gear] + ".");
+});
+
+for (const button of document.querySelectorAll("[data-charge-limit]")) {
+  button.addEventListener("click", () => {
+    const pct = Number(button.dataset.chargeLimit);
+    if (nativeVehicle) {
+      if (typeof nativeLauncher.setVehicleChargeLimit === "function") {
+        sendVehicleCommand(() => nativeLauncher.setVehicleChargeLimit(pct));
+      }
+      return;
+    }
+    vehicleSdk.charging.limitPct = pct;
+    renderVehicleSdk();
+    announce("Zaryad chegarasi " + vehicleSdk.charging.limitPct + " foiz.");
+  });
+}
+
+for (const button of document.querySelectorAll("[data-regen]")) {
+  button.addEventListener("click", () => {
+    const mode = button.dataset.regen;
+    if (nativeVehicle) {
+      if (typeof nativeLauncher.setVehicleRegen === "function") {
+        sendVehicleCommand(() => nativeLauncher.setVehicleRegen(mode));
+      }
+      return;
+    }
+    vehicleSdk.charging.regen = mode;
+    renderVehicleSdk();
+    announce("Rekuperatsiya: " + (vehicleSdk.charging.regen === "high" ? "Kuchli." : "Standart."));
+  });
+}
+
+byId("sim-charging-toggle").addEventListener("click", () => {
+  if (nativeVehicle) return;
+  vehicleSdk.charging.active = !vehicleSdk.charging.active;
+  renderVehicleSdk();
+  announce(vehicleSdk.charging.active ? "DC zaryad namunasi yoqildi." : "DC zaryad namunasi o‘chirildi.");
+});
+
+for (const button of document.querySelectorAll("[data-window-action]")) {
+  button.addEventListener("click", () => {
+    if (nativeVehicle || vehicleSdk.gear !== "P") return;
+    vehicleSdk.body.windows = button.dataset.windowAction;
+    renderVehicleSdk();
+    announce(vehicleSdk.body.windows === "vent" ? "Oynalar shamollatish holatida." : "Barcha oynalar yopildi.");
+  });
+}
+
+byId("sunroof-toggle").addEventListener("click", () => {
+  if (nativeVehicle || vehicleSdk.gear !== "P") return;
+  vehicleSdk.body.sunroofOpen = !vehicleSdk.body.sunroofOpen;
+  renderVehicleSdk();
+  announce(vehicleSdk.body.sunroofOpen ? "Lyuk ochildi." : "Lyuk yopildi.");
+});
+
+byId("mirror-fold-btn").addEventListener("click", () => {
+  if (nativeVehicle || vehicleSdk.gear !== "P") return;
+  vehicleSdk.body.mirrorsFolded = !vehicleSdk.body.mirrorsFolded;
+  renderVehicleSdk();
+  announce(vehicleSdk.body.mirrorsFolded ? "Ko‘zgular buklandi." : "Ko‘zgular ochildi.");
+});
+
+byId("wireless-charge-btn").addEventListener("click", () => {
+  if (nativeVehicle) return;
+  vehicleSdk.body.wirelessCharge = !vehicleSdk.body.wirelessCharge;
+  renderVehicleSdk();
+  announce(vehicleSdk.body.wirelessCharge ? "Simsiz zaryad yoqildi." : "Simsiz zaryad o‘chirildi.");
+});
+
+byId("child-lock-btn").addEventListener("click", () => {
+  if (nativeVehicle) return;
+  vehicleSdk.body.childLock = !vehicleSdk.body.childLock;
+  renderVehicleSdk();
+  announce(vehicleSdk.body.childLock ? "Bolalar qulfi yoqildi." : "Bolalar qulfi o‘chirildi.");
+});
+
+byId("screen-rotate-btn").addEventListener("click", () => {
+  if (nativeVehicle || vehicleSdk.gear !== "P") return;
+  vehicleSdk.body.screenPortrait = !vehicleSdk.body.screenPortrait;
+  renderVehicleSdk();
+  announce(vehicleSdk.body.screenPortrait ? "Ekran vertikal holatga burildi." : "Ekran gorizontal holatga qaytdi.");
+});
+
+byId("ambient-power-btn").addEventListener("click", () => {
+  if (nativeVehicle) return;
+  vehicleSdk.ambient.on = !vehicleSdk.ambient.on;
+  renderVehicleSdk();
+  announce(vehicleSdk.ambient.on ? "Salon yoritishi yoqildi." : "Salon yoritishi o‘chirildi.");
+});
+
+byId("ambient-brightness").addEventListener("input", (event) => {
+  if (nativeVehicle) return;
+  vehicleSdk.ambient.brightness = Number(event.target.value);
+  renderVehicleSdk();
+});
+
+for (const sw of document.querySelectorAll("[data-ambient-color]")) {
+  sw.addEventListener("click", () => {
+    if (nativeVehicle || !vehicleSdk.ambient.on) return;
+    vehicleSdk.ambient.color = sw.dataset.ambientColor;
+    renderVehicleSdk();
+    announce("Salon yoritish rangi: " + sw.getAttribute("aria-label") + ".");
+  });
+}
+
+byId("sim-tpms-alert").addEventListener("click", () => {
+  if (nativeVehicle) return;
+  vehicleSdk.tpmsAlertSim = !vehicleSdk.tpmsAlertSim;
+  vehicleSdk.tpms.rr.bar = vehicleSdk.tpmsAlertSim ? 1.8 : 2.3;
+  vehicleSdk.tpms.rr.temp = vehicleSdk.tpmsAlertSim ? 39 : 30;
+  renderVehicleSdk();
+  announce(vehicleSdk.tpmsAlertSim ? "Orqa o‘ng shina past bosim namunasi yoqildi." : "Shina bosimi me’yorga qaytdi.");
+});
+
+byId("sim-drive-mode").addEventListener("click", () => {
+  if (nativeVehicle) return;
+  vehicleSdk.gear = vehicleSdk.gear === "P" ? "D" : "P";
+  renderVehicleSdk();
+  announce("Vites holati: " + gearNames[vehicleSdk.gear] + ".");
+});
+
+byId("sim-smog-mode").addEventListener("click", () => {
+  if (nativeVehicle) return;
+  vehicleSdk.smogSim = !vehicleSdk.smogSim;
+  vehicleSdk.pm25.outside = vehicleSdk.smogSim ? 112 : 68;
+  if (vehicleSdk.smogSim) {
+    climate.cycleMode = "external";
+    vehicleSdk.pm25.inside = 44;
+  } else {
+    climate.cycleMode = "internal";
+    vehicleSdk.pm25.inside = 14;
+  }
+  renderVehicleSdk();
+  announce(vehicleSdk.smogSim ? "Yuqori PM2.5 namunasi yoqildi." : "PM2.5 namunasi me’yorga qaytdi.");
+});
+
 byId("toggle-play").addEventListener("click", () => {
+  if (nativeMedia) {
+    sendMediaControl("toggle", 0);
+    return;
+  }
   player.playing = !player.playing;
   updateTrack();
 });
-byId("previous-track").addEventListener("click", () => switchTrack(-1));
-byId("next-track").addEventListener("click", () => switchTrack(1));
+byId("previous-track").addEventListener("click", () => {
+  if (nativeMedia) {
+    sendMediaControl("previous", 0);
+    return;
+  }
+  switchTrack(-1);
+});
+byId("next-track").addEventListener("click", () => {
+  if (nativeMedia) {
+    sendMediaControl("next", 0);
+    return;
+  }
+  switchTrack(1);
+});
 byId("seek").addEventListener("input", (event) => {
+  if (nativeMedia) {
+    const sec = Number(event.target.value);
+    const maxSec = Number(event.target.max) || 1;
+    event.target.style.setProperty("--played", (100 * sec / maxSec) + "%");
+    byId("progress-time").textContent = formatTrackTime(sec);
+    return;
+  }
   player.seconds = Number(event.target.value);
   updateProgress();
 });
+byId("seek").addEventListener("change", (event) => {
+  if (nativeMedia) {
+    sendMediaControl("seek", Math.round(Number(event.target.value) * 1000));
+  }
+});
 
 window.setInterval(() => {
-  if (!player.playing || document.hidden) return;
+  if (nativeMedia || !player.playing || document.hidden) return;
   if (player.seconds < tracks[player.index].duration) {
     player.seconds += 1;
     updateProgress();
@@ -572,10 +1944,27 @@ new ResizeObserver(requestMapLayout).observe(mapView);
 const clockFormatter = new Intl.DateTimeFormat("uz-UZ", {
   hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Asia/Tashkent",
 });
+const fullDateFormatter = new Intl.DateTimeFormat("uz-UZ", {
+  day: "2-digit", month: "2-digit", year: "numeric",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Asia/Tashkent",
+});
+function formatFullChargeTime(epochMs) {
+  const parts = {};
+  for (const p of fullDateFormatter.formatToParts(new Date(epochMs))) {
+    parts[p.type] = p.value;
+  }
+  return parts.day + "." + parts.month + "." + parts.year + " · " + parts.hour + ":" + parts.minute;
+}
 const mileageFormatter = new Intl.NumberFormat("uz-UZ", { maximumFractionDigits: 1 });
+const barFormatter = new Intl.NumberFormat("uz-UZ", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const mileageSeparators = { group: "\u00a0", decimal: "," };
 function formatVehicleNumber(value) {
   return mileageFormatter.formatToParts(value)
+    .map((part) => mileageSeparators[part.type] || part.value)
+    .join("");
+}
+function formatBar(value) {
+  return barFormatter.formatToParts(value)
     .map((part) => mileageSeparators[part.type] || part.value)
     .join("");
 }
@@ -587,7 +1976,11 @@ if (nativeLauncher && typeof nativeLauncher.vehicleTelemetry === "function") {
     STATISTIC_DD_MILEAGE2: "trip2Km",
   };
   const readouts = [...document.querySelectorAll("[data-telemetry], [data-mileage]")];
-  const sources = { byd: "BYD SDK", estimate: "Qolgan energiya va SOC asosidagi taxmin" };
+  const sources = {
+    byd: "BYD SDK",
+    estimate: "Qolgan energiya va SOC asosidagi taxmin",
+    local: "Launcher hisoblagichi (0,1 km ODO)",
+  };
   const bydStatus = {
     loading: "BYD ma’lumoti o‘qilmoqda.",
     denied: "Bu APK’ga BYD telemetriyasini o‘qish ruxsati berilmagan.",
@@ -637,12 +2030,33 @@ if (nativeLauncher && typeof nativeLauncher.vehicleTelemetry === "function") {
     status.dataset.state = live ? "ready" : stale ? "stale" : "unavailable";
     const sdkLabel = { loading: "O‘qilmoqda", denied: "Ruxsat yo‘q", no_data: "Ma’lumot yo‘q" }[packet.byd] || "Ulanmagan";
     status.textContent = live ? (stale ? "Qisman eski" : "Jonli") : stale ? "Eskirgan" : sdkLabel;
+    byId("battery-oem-cap-row").hidden = !vehicleValues.oemCapacityKwh;
+    byId("battery-ah-row").hidden = !vehicleValues.factoryCapacityAh;
+    byId("battery-to-row").hidden = !vehicleValues.maintenanceKm;
+    if (byId("live-maint-val")) {
+      byId("live-maint-val").textContent = vehicleValues.maintenanceKm && typeof vehicleValues.maintenanceKm.value === "number"
+        ? formatVehicleNumber(vehicleValues.maintenanceKm.value) + "\u00a0km"
+        : "—";
+    }
     const observations = readings.map((reading) => reading.observedAt).filter((time) => time > 0);
     const latest = observations.length ? " So‘nggi o‘qish " + clockFormatter.format(new Date(Math.max(...observations))) + "." : "";
-    byId("battery-source-info").textContent = [
-      bydStatus[packet.byd], vehicleValues.estimatedCapacityKwh ? "Sig‘im qolgan energiya va SOC asosida hisoblandi." : "",
-      stale ? "* Eskirgan qiymat." : "",
-    ].filter(Boolean).join(" ") + latest;
+    const calcParts = [bydStatus[packet.byd]];
+    if (vehicleValues.remainingEnergyKwh && vehicleValues.socPct && vehicleValues.estimatedCapacityKwh) {
+      calcParts.push("Hisob: " + formatVehicleNumber(vehicleValues.remainingEnergyKwh.value) + " kWh ÷ "
+        + formatVehicleNumber(vehicleValues.socPct.value) + "% = ≈ "
+        + formatVehicleNumber(vehicleValues.estimatedCapacityKwh.value) + " kWh.");
+    }
+    if (vehicleValues.estimatedSohPct && vehicleValues.nominalCapacityKwh && vehicleValues.estimatedCapacityKwh) {
+      calcParts.push("Hisoblangan SOH: " + formatVehicleNumber(vehicleValues.estimatedCapacityKwh.value) + " ÷ "
+        + formatVehicleNumber(vehicleValues.nominalCapacityKwh.value) + " kWh = ≈ "
+        + formatVehicleNumber(vehicleValues.estimatedSohPct.value) + "%.");
+    }
+    if (vehicleValues.oemSohPct && vehicleValues.oemCapacityKwh) {
+      calcParts.push("BYD SOH: " + formatVehicleNumber(vehicleValues.oemSohPct.value) + "% → ≈ "
+        + formatVehicleNumber(vehicleValues.oemCapacityKwh.value) + " kWh.");
+    }
+    if (stale) calcParts.push("* Eskirgan qiymat.");
+    byId("battery-source-info").textContent = calcParts.filter(Boolean).join(" ") + latest;
     document.documentElement.dataset.telemetryReady = "";
   }
 
@@ -675,4 +2089,124 @@ if (nativeClimate) {
   }, 1000);
 } else {
   renderClimate();
+}
+if (nativeVehicleStatus) {
+  refreshVehicleStatus();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshVehicleStatus();
+  });
+  setInterval(() => {
+    if (!document.hidden) refreshVehicleStatus();
+  }, 1000);
+} else {
+  renderVehicleSdk();
+}
+
+function renderNativeTrips() {
+  const t = nativeTripsState;
+  const fullChargeEl = byId("sdk-last-full-charge");
+  const cardTime = byId("battery-footer-value");
+  if (t && t.lastFullChargeAt > 0) {
+    const formatted = formatFullChargeTime(t.lastFullChargeAt);
+    fullChargeEl.textContent = formatted;
+    fullChargeEl.classList.remove("value-unverified");
+    cardTime.textContent = formatted;
+    cardTime.dateTime = new Date(t.lastFullChargeAt).toISOString();
+  } else {
+    fullChargeEl.textContent = "100% zaryad kutilmoqda";
+    fullChargeEl.classList.add("value-unverified");
+    if (!nativeStatus || !nativeStatus.charging || !nativeStatus.charging.active) {
+      cardTime.textContent = "—";
+      cardTime.removeAttribute("datetime");
+    }
+  }
+  for (const slot of [1, 2]) {
+    const obj = t ? t["trip" + slot] : null;
+    const extraEl = byId("trip" + slot + "-extra");
+    if (obj && typeof obj.kwh === "number" && obj.kwh > 0) {
+      extraEl.textContent = " · " + formatVehicleNumber(obj.kwh) + "\u00a0kWh";
+    } else {
+      extraEl.textContent = "";
+    }
+  }
+}
+
+function refreshNativeTrips() {
+  if (!nativeTrips) return;
+  const snapshot = nativeLauncher.vehicleTrips();
+  if (snapshot === lastTripsSnapshot) return;
+  try {
+    nativeTripsState = JSON.parse(snapshot);
+    lastTripsSnapshot = snapshot;
+    renderNativeTrips();
+  } catch (invalid) {
+    // Ignore malformed snapshot
+  }
+}
+
+for (const btn of document.querySelectorAll("[data-reset-trip]")) {
+  btn.addEventListener("click", () => {
+    const slot = Number(btn.dataset.resetTrip);
+    if (nativeTrips && typeof nativeLauncher.resetTrip === "function") {
+      if (nativeLauncher.resetTrip(slot)) {
+        lastTripsSnapshot = null;
+        refreshNativeTrips();
+        announce("Trip " + slot + " nolga tushirildi.");
+      }
+      return;
+    }
+    const key = slot === 1 ? "STATISTIC_DD_MILEAGE1" : "STATISTIC_DD_MILEAGE2";
+    mileageSamples[key] = 0;
+    for (const el of document.querySelectorAll('[data-mileage="' + key + '"]')) {
+      el.textContent = formatVehicleNumber(0);
+    }
+    announce("Trip " + slot + " nolga tushirildi.");
+  });
+}
+
+if (nativeTrips) {
+  refreshNativeTrips();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshNativeTrips();
+  });
+  setInterval(() => {
+    if (!document.hidden) refreshNativeTrips();
+  }, 1000);
+}
+
+if (nativeMedia) {
+  refreshNativeMedia();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      lastMediaSnapshot = null;
+      refreshNativeMedia();
+    }
+  });
+  setInterval(() => {
+    if (!document.hidden) refreshNativeMedia();
+  }, 1000);
+}
+
+if (nativeApps) {
+  refreshInstalledApps();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      lastAppsSnapshot = null;
+      refreshInstalledApps();
+    }
+  });
+}
+
+if (nativeLocation) {
+  updateNativeMapOverlays();
+  refreshNativeLocation();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      lastLocationSnapshot = null;
+      refreshNativeLocation();
+    }
+  });
+  setInterval(() => {
+    if (!document.hidden) refreshNativeLocation();
+  }, 1500);
 }
