@@ -1,8 +1,7 @@
 package uz.bydauto.launcher;
 
 import android.content.Context;
-import android.content.pm.PackageManager;
-import java.lang.reflect.InvocationTargetException;
+
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -18,42 +17,39 @@ final class BydTelemetry {
     private static final int BATTERY_HEALTH_INDEX = 0x44400028;
     private static final double MILES_TO_KM = 1.609344;
 
-    enum State { OK, DENIED, SDK_MISSING, METHOD_MISSING, NO_DATA, ERROR }
-
-    record Check(State state, Double raw) {}
+    record Check(BydSdk.State state, Double raw) {}
 
     record Result(String status, long sampledAt, Map<String, TelemetryReading> readings, Map<String, Check> checks) {}
 
-    private record Reply(State state, Object value) {
-        Reply(State state) { this(state, null); }
-    }
-
-    private final Context context;
+    private final BydSdk sdk;
 
     BydTelemetry(Context context) {
-        this.context = context;
+        this.sdk = BydSdk.get(context);
     }
 
     Result read() {
         long now = System.currentTimeMillis();
         Map<String, TelemetryReading> readings = new HashMap<>();
         Map<String, Check> checks = new LinkedHashMap<>();
-        Reply statistic = device(STATISTIC, STATISTIC_GET);
-        Reply instrument = device(INSTRUMENT, INSTRUMENT_GET);
-        Reply power = device(POWER, POWER_GET);
+        BydSdk.Device statistic = sdk.device(STATISTIC, STATISTIC_GET);
+        BydSdk.Device instrument = sdk.device(INSTRUMENT, INSTRUMENT_GET);
+        BydSdk.Device power = sdk.device(POWER, POWER_GET);
 
         double soc = getter(checks, statistic, "Statistic", "getElecPercentageValue");
-        if (!(soc >= 0 && soc <= 100) && checks.get("Statistic.getElecPercentageValue").state() != State.DENIED) {
+        if (!(soc >= 0 && soc <= 100)
+                && checks.get("Statistic.getElecPercentageValue").state() != BydSdk.State.DENIED) {
             soc = getter(checks, statistic, "Statistic", "getSOCBatteryPercentage");
         }
         put(readings, "socPct", soc, now);
 
         double unit = getter(checks, instrument, "Instrument", "getMileageUnit");
         double factor = unit == 0 || unit == 2 ? MILES_TO_KM : 1;
-        put(readings, "estimatedRangeKm", getter(checks, statistic, "Statistic", "getElecDrivingRangeValue") * factor, now);
+        put(readings, "estimatedRangeKm",
+                getter(checks, statistic, "Statistic", "getElecDrivingRangeValue") * factor, now);
         double rawOdometer = getter(checks, statistic, "Statistic", "getTotalMileageValue");
         // Some firmware exposes the high odometer register in tenths. Preserve the raw value in the probe.
-        put(readings, "odometerKm", (rawOdometer >= 1_000_000 ? rawOdometer / 10 : rawOdometer) * factor, now);
+        put(readings, "odometerKm",
+                (rawOdometer >= 1_000_000 ? rawOdometer / 10 : rawOdometer) * factor, now);
         put(readings, "trip1Km", trip(checks, statistic, 0) * factor, now);
         put(readings, "trip2Km", trip(checks, statistic, 1) * factor, now);
         put(readings, "oemSohPct", batteryHealth(checks, statistic), now);
@@ -64,46 +60,32 @@ final class BydTelemetry {
             case DENIED -> "denied";
             default -> "no_data";
         } : "ready";
-        if (status.equals("no_data") && checks.get("Statistic.getElecPercentageValue").state() == State.DENIED) {
+        if (status.equals("no_data")
+                && checks.get("Statistic.getElecPercentageValue").state() == BydSdk.State.DENIED) {
             status = "denied";
         }
         return new Result(status, now, readings, checks);
     }
 
-    private Reply device(String name, String permission) {
-        Class<?> type;
-        try {
-            type = Class.forName(name, false, context.getClassLoader());
-        } catch (ClassNotFoundException | LinkageError e) {
-            return new Reply(State.SDK_MISSING);
-        } catch (SecurityException e) {
-            return new Reply(State.DENIED);
-        }
-        if (context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) return new Reply(State.DENIED);
-        return invoke(type, null, "getInstance", new Class<?>[]{Context.class}, context);
-    }
-
-    private static double batteryHealth(Map<String, Check> checks, Reply statistic) {
+    private static double batteryHealth(Map<String, Check> checks, BydSdk.Device statistic) {
         double value = getter(checks, statistic, "Statistic", "getStatisticBatteryHealthyIndex");
-        if (statistic.state() != State.OK || checks.get("Statistic.getStatisticBatteryHealthyIndex").state() == State.DENIED
+        if (statistic.state() != BydSdk.State.OK
+                || checks.get("Statistic.getStatisticBatteryHealthyIndex").state() == BydSdk.State.DENIED
                 || (value > 0 && value <= 100)) return value;
 
-        Reply index = call(statistic, "get", new Class<?>[]{int.class, int.class}, STATISTIC_DEVICE_TYPE, BATTERY_HEALTH_INDEX);
+        BydSdk.Reply index = statistic.call("get",
+                new Class<?>[]{int.class, int.class}, STATISTIC_DEVICE_TYPE, BATTERY_HEALTH_INDEX);
         value = record(checks, "Statistic.get(SOH)", index);
-        if (index.state() == State.DENIED || (value > 0 && value <= 100)) return value;
+        if (index.state() == BydSdk.State.DENIED || (value > 0 && value <= 100)) return value;
 
-        Reply event = call(statistic, "get", new Class<?>[]{int[].class, Class.class}, new int[]{BATTERY_HEALTH_INDEX}, int.class);
-        if (event.state() == State.OK && !(event.value() instanceof Number)) {
-            try {
-                event = returned(event.value().getClass().getField("intValue").get(event.value()));
-            } catch (ReflectiveOperationException | SecurityException | LinkageError e) {
-                event = new Reply(State.ERROR);
-            }
-        }
+        BydSdk.Reply event = statistic.call("get",
+                new Class<?>[]{int[].class, Class.class},
+                new int[]{BATTERY_HEALTH_INDEX}, int.class);
         return record(checks, "Statistic.get([SOH])", event);
     }
 
-    private static void readBatteryCapacity(Map<String, Check> checks, Reply statistic, Reply power, double soc,
+    private static void readBatteryCapacity(Map<String, Check> checks, BydSdk.Device statistic,
+                                            BydSdk.Device power, double soc,
                                             Map<String, TelemetryReading> readings, long now) {
         double remaining = getter(checks, power, "Power", "getBatteryRemainPowerEV");
         double capacity = estimateCapacity(remaining, soc);
@@ -123,44 +105,25 @@ final class BydTelemetry {
         return capacity >= 20 && capacity <= 150 ? capacity : Double.NaN;
     }
 
-    private static double getter(Map<String, Check> checks, Reply device, String name, String method) {
-        return record(checks, name + "." + method, call(device, method, new Class<?>[0]));
+    private static double getter(Map<String, Check> checks, BydSdk.Device device,
+                                 String name, String method) {
+        return record(checks, name + "." + method, device.call(method));
     }
 
-    private static double trip(Map<String, Check> checks, Reply statistic, int index) {
-        Reply reply = call(statistic, "getMileageNumber", new Class<?>[]{int.class}, index);
+    private static double trip(Map<String, Check> checks, BydSdk.Device statistic, int index) {
+        BydSdk.Reply reply = statistic.call("getMileageNumber", int.class, index);
         return record(checks, "Statistic.getMileageNumber(" + index + ")", reply);
     }
 
-    private static Reply call(Reply device, String method, Class<?>[] parameters, Object... args) {
-        if (device.state() != State.OK) return device;
-        return invoke(device.value().getClass(), device.value(), method, parameters, args);
-    }
-
-    private static Reply invoke(Class<?> type, Object receiver, String method, Class<?>[] parameters, Object... args) {
-        try {
-            return returned(type.getMethod(method, parameters).invoke(receiver, args));
-        } catch (NoSuchMethodException e) {
-            return new Reply(State.METHOD_MISSING);
-        } catch (InvocationTargetException e) {
-            return new Reply(e.getCause() instanceof SecurityException ? State.DENIED : State.ERROR);
-        } catch (SecurityException e) {
-            return new Reply(State.DENIED);
-        } catch (ReflectiveOperationException | LinkageError | IllegalArgumentException e) {
-            return new Reply(State.ERROR);
+    private static double record(Map<String, Check> checks, String name, BydSdk.Reply reply) {
+        Double raw = reply.number();
+        BydSdk.State state = reply.state();
+        if (state == BydSdk.State.OK
+                && (raw == null || !Double.isFinite(raw) || raw < 0 || raw == 65535)) {
+            state = BydSdk.State.NO_DATA;
         }
-    }
-
-    private static Reply returned(Object value) {
-        return value == null ? new Reply(State.NO_DATA) : new Reply(State.OK, value);
-    }
-
-    private static double record(Map<String, Check> checks, String name, Reply reply) {
-        Double raw = reply.value() instanceof Number number ? number.doubleValue() : null;
-        State state = reply.state();
-        if (state == State.OK && (raw == null || !Double.isFinite(raw) || raw < 0 || raw == 65535)) state = State.NO_DATA;
         checks.put(name, new Check(state, raw));
-        return state == State.OK ? raw : Double.NaN;
+        return state == BydSdk.State.OK ? raw : Double.NaN;
     }
 
     private static void put(Map<String, TelemetryReading> readings, String field, double value, long now) {

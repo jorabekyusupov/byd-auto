@@ -27,7 +27,21 @@ Android 10 emulyatoridagi natijalar va fizik DiLink’da qolgan testlar [APK sin
 
 Bosh ekranda SOC, qolgan masofa, taxminiy to‘liq sig‘im, ODO va Trip 1/2 chiqadi. **Batafsil** oynasi qo‘shimcha ravishda BYD bildirgan SOH, qolgan energiya va manba holatini ko‘rsatadi. Sig‘im uchun bir vaqtda o‘qilgan kWh va SOC talab qilinadi. Yetarli ma’lumot bo‘lsa, taxmin `qolgan energiya / (SOC / 100)` bo‘yicha hisoblanadi.
 
-Launcher avtomobil signalini oldingi planda har 5 soniyada o‘qiydi. `—` qiymat yetishmasligini, yulduzcha so‘nggi qiymat eskirganini bildiradi. Bu APK mahalliy BYD SDK ruxsatlariga tayanadi. BYD’ning imzo darajasidagi ruxsatlari oddiy debug imzo bilan berilmaydi. **Ruxsat yo‘q** yoki **Ulanmagan** holati ko‘rinsa, **Batafsil** oynasi sababni ko‘rsatadi. [Telemetriya sinovlari](../docs/knowledge/tests/launcher-telemetry.md)
+Launcher avtomobil signalini oldingi planda har 5 soniyada o‘qiydi. `—` qiymat yetishmasligini, yulduzcha so‘nggi qiymat eskirganini bildiradi. Bu APK mahalliy BYD SDK ruxsatlariga tayanadi. BYD’ning imzo darajasidagi ruxsatlari oddiy debug imzo bilan berilmaydi; `BydSdk` SDK’ning Context darajasidagi tekshiruvini chetlab o‘tadi, lekin OS darajasidagi ruxsatni bermaydi. **Ruxsat yo‘q** yoki **Ulanmagan** holati ko‘rinsa, **Batafsil** oynasi sababni ko‘rsatadi. [Telemetriya sinovlari](../docs/knowledge/tests/launcher-telemetry.md)
+
+### SDK ulanishi
+
+Barcha BYD SDK qurilmalari `BydSdk` orqali olinadi. `BydTelemetry` ham shu qatlamdan foydalanadi; yangi telemetriya yoki boshqaruv qo‘shishda `BydSdk.get(context).device(klass, ruxsat)` va `Device.call(...)` ishlatiladi, to‘g‘ridan-to‘g‘ri `Class.forName` yoki `getInstance` yozilmaydi.
+
+`BydSdk` SDK’ga beriladigan `Context`ni o‘raydi va faqat `android.permission.BYD*` tekshiruvlarini `GRANTED` deb ko‘rsatadi. Boshqa Android ruxsatlari odatdagidek tekshiriladi. Bu SDK’ning Java qatlamidagi tekshiruvga ta’sir qiladi; Android UID/Binder darajasidagi tekshiruvni o‘zgartirmaydi. Shu sababli ba’zi signature-protected yozuvlar baribir rad etilishi mumkin.
+
+Agar ilova jarayonida SDK `DENIED` qaytarsa, `BydSdk` loopback ADB orqali `BydSdkDaemon`ni `UID 2000` da ishga tushiradi. Daemon `app_process` bilan APK dexlaridan ko‘tariladi, faqat `127.0.0.1` portida token bilan himoyalangan socket ochadi va SDK chaqiruvlarini o‘sha yerda bajaradi. `BydTelemetry` qaysi transport ishlayotganini bilmaydi. ADB kaliti tasdiqlanmagan yoki daemon ko‘tarilmagan bo‘lsa, `BydSdk` direct transportda qoladi. Daemon logi: `/data/local/tmp/byd_sdk_daemon.log`.
+
+```java
+BydSdk.Device statistic = BydSdk.get(context).device(
+        BydTelemetry.STATISTIC, BydTelemetry.STATISTIC_GET);
+double soc = statistic.call("getElecPercentageValue").asDouble();
+```
 
 ## Launcher ichidan ADB diagnostikasi
 

@@ -1,0 +1,834 @@
+package uz.bydauto.launcher;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.pm.PackageManager;
+import android.os.SystemClock;
+import android.util.Log;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.io.PrintWriter;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.Enumeration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+
+/**
+ * Single entry point for every BYD SDK access in the launcher.
+ *
+ * <p>The OEM SDK has two permission layers:
+ * <ol>
+ *   <li>a Java-side check in {@code BYDAuto*Device.getInstance(Context)} and in the
+ *       device getters/setters, which calls
+ *       {@code context.enforceCallingOrSelfPermission("android.permission.BYDAUTO_*")};</li>
+ *   <li>the real Android/Binder check in the called service.</li>
+ * </ol>
+ *
+ * <p>The launcher is a normal, non-platform-signed app, so layer 1 fails with
+ * {@link SecurityException} before the SDK even reaches Binder. This class supplies a
+ * {@link ContextWrapper} that reports only {@code android.permission.BYD*} as granted;
+ * every other permission is still checked against the real application context.
+ *
+ * <p>When the local process is still denied, the same device is resolved in a
+ * {@code UID 2000} daemon launched through the on-device ADB bridge. That is the
+ * Panoptes-compatible path: the daemon owns a permissive Context and the app talks to
+ * it over an authenticated loopback socket. Callers never see which transport won.
+ *
+ * <p><b>Scope:</b> this does not change the app UID or grant OS permissions. If a
+ * particular HAL re-checks the caller UID in its own process, even the shell daemon
+ * can return {@link State#DENIED}; the state is reported as-is.
+ */
+final class BydSdk {
+    private static final String TAG = "BydSdk";
+    private static final Class<?>[] NO_PARAMETERS = new Class<?>[0];
+    private static final Map<String, Method> METHODS = new ConcurrentHashMap<>();
+
+    /** Result of an SDK device/method probe. */
+    enum State { OK, DENIED, SDK_MISSING, METHOD_MISSING, NO_DATA, ERROR }
+
+    /** One reflected SDK call. {@code value} is the raw return value when state is OK. */
+    record Reply(State state, Object value) {
+        Reply(State state) {
+            this(state, null);
+        }
+
+        boolean isOk() {
+            return state == State.OK;
+        }
+
+        /** Numeric value, including BYD event objects that expose intValue/doubleValue. */
+        Double number() {
+            return state == State.OK ? asNumber(value) : null;
+        }
+
+        double asDouble() {
+            Double number = number();
+            return number != null ? number : Double.NaN;
+        }
+
+        int asInt() {
+            Double number = number();
+            return number != null ? number.intValue() : Integer.MIN_VALUE;
+        }
+    }
+
+    /** A resolved BYD device. A missing device still returns typed replies. */
+    static final class Device {
+        private final BydSdk owner;
+        private final String className;
+        private final String permission;
+        private final State state;
+        private final boolean osPermissionGranted;
+
+        private Device(BydSdk owner, String className, String permission, State state,
+                       boolean osPermissionGranted) {
+            this.owner = owner;
+            this.className = className;
+            this.permission = permission;
+            this.state = state;
+            this.osPermissionGranted = osPermissionGranted;
+        }
+
+        String className() {
+            return className;
+        }
+
+        String permission() {
+            return permission;
+        }
+
+        State state() {
+            return state;
+        }
+
+        boolean isAvailable() {
+            return state == State.OK;
+        }
+
+        /** True when the OS reports the BYD permission as granted (normally false). */
+        boolean osPermissionGranted() {
+            return osPermissionGranted;
+        }
+
+        Reply call(String method) {
+            return call(method, NO_PARAMETERS);
+        }
+
+        Reply call(String method, Class<?>[] parameterTypes, Object... arguments) {
+            if (state != State.OK) return new Reply(state);
+            return owner.call(this, method, parameterTypes, arguments);
+        }
+
+        Reply call(String method, Class<?> parameterType, Object argument) {
+            return call(method, new Class<?>[]{parameterType}, argument);
+        }
+    }
+
+    private interface Transport {
+        Reply probe(String className, String permission);
+
+        Reply call(String className, String method, Class<?>[] parameterTypes, Object[] arguments);
+
+        String name();
+    }
+
+    @SuppressLint("StaticFieldLeak")
+    private static volatile BydSdk instance;
+
+    private final Context baseContext;
+    private final Context context;
+    private final DirectTransport direct;
+    private final ShellTransport shell;
+    private final Map<String, Device> devices = new ConcurrentHashMap<>();
+    private volatile Transport active;
+
+    private BydSdk(Context context, boolean useApplicationContext, boolean allowShell) {
+        Context raw = context instanceof BydPermissionContext
+                ? ((ContextWrapper) context).getBaseContext() : context;
+        Context application = useApplicationContext ? raw.getApplicationContext() : null;
+        this.baseContext = application != null ? application : raw;
+        this.context = new BydPermissionContext(this.baseContext);
+        this.direct = new DirectTransport(this);
+        this.shell = allowShell ? new ShellTransport(this) : null;
+        this.active = direct;
+    }
+
+    static BydSdk get(Context context) {
+        if (context == null) throw new IllegalArgumentException("context == null");
+        BydSdk current = instance;
+        if (current != null) return current;
+        synchronized (BydSdk.class) {
+            if (instance == null) instance = new BydSdk(context, true, true);
+            return instance;
+        }
+    }
+
+    /**
+     * Daemon-side factory. The package context created by {@code createPackageContext}
+     * must stay the base context, so do not normalize it through
+     * {@link Context#getApplicationContext()}; there is no shell transport here.
+     */
+    static BydSdk daemon(Context packageContext) {
+        return new BydSdk(packageContext, false, false);
+    }
+
+    /** Permissive context for SDK constructors that a caller must invoke directly. */
+    Context context() {
+        return context;
+    }
+
+    boolean bypassActive() {
+        return context instanceof BydPermissionContext;
+    }
+
+    String transportName() {
+        return active.name();
+    }
+
+    String shellStatus() {
+        return shell != null ? shell.status() : "off";
+    }
+
+    /** True when the OEM SDK class can be loaded from the app classloader. */
+    boolean classPresent(String className) {
+        if (className == null || className.isEmpty()) return false;
+        try {
+            loadClass(className);
+            return true;
+        } catch (ClassNotFoundException | LinkageError | SecurityException missing) {
+            return false;
+        }
+    }
+
+    private Class<?> loadClass(String className) throws ClassNotFoundException {
+        ClassLoader loader = baseContext.getClassLoader();
+        if (loader == null) loader = BydSdk.class.getClassLoader();
+        return Class.forName(className, false, loader);
+    }
+
+    /**
+     * Resolve one BYD device class. A local success stays local; a local denial is
+     * retried in the shell daemon. Only {@link State#OK} is cached so a later permission
+     * grant or daemon start can recover without restarting the app.
+     */
+    Device device(String className, String permission) {
+        if (className == null || className.isEmpty()) {
+            return new Device(this, "", permission, State.SDK_MISSING, false);
+        }
+        Device cached = devices.get(className);
+        if (cached != null) return cached;
+        synchronized (devices) {
+            cached = devices.get(className);
+            if (cached != null) return cached;
+
+            Reply probe = active.probe(className, permission);
+            if (probe.state != State.OK && shell != null && active == direct) {
+                Reply shellProbe = shell.probe(className, permission);
+                if (shellProbe.state == State.OK) {
+                    active = shell;
+                    probe = shellProbe;
+                } else if (shellProbe.state != State.ERROR) {
+                    // The shell is authoritative when it actually answered.
+                    probe = shellProbe;
+                }
+            }
+
+            Device device = new Device(this, className, permission, probe.state,
+                    direct.osPermissionGranted(permission));
+            if (probe.state == State.OK) devices.put(className, device);
+            return device;
+        }
+    }
+
+    private Reply call(Device device, String method, Class<?>[] parameterTypes, Object[] arguments) {
+        Reply reply = active.call(device.className, method, parameterTypes, arguments);
+        if (reply.state == State.DENIED && shell != null && active == direct) {
+            Reply shellReply = shell.call(device.className, method, parameterTypes, arguments);
+            if (shellReply.state != State.ERROR) {
+                active = shell;
+                return shellReply;
+            }
+        }
+        return reply;
+    }
+
+    /** Forget one device, e.g. after its binder died. It is re-resolved on next use. */
+    void invalidate(String className) {
+        if (className == null) return;
+        devices.remove(className);
+        direct.invalidate(className);
+    }
+
+    private static Reply invoke(Object receiver, String name, Class<?>[] parameterTypes,
+                                Object... arguments) {
+        if (receiver == null) return new Reply(State.NO_DATA);
+        Method method = findMethod(receiver.getClass(), name, parameterTypes);
+        if (method == null) return new Reply(State.METHOD_MISSING);
+        try {
+            return returned(method.invoke(receiver, arguments));
+        } catch (InvocationTargetException failure) {
+            Throwable cause = failure.getCause() != null ? failure.getCause() : failure;
+            return new Reply(cause instanceof SecurityException ? State.DENIED : State.ERROR);
+        } catch (SecurityException denied) {
+            return new Reply(State.DENIED);
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException failure) {
+            return new Reply(State.ERROR);
+        }
+    }
+
+    private static Method findMethod(Class<?> type, String name, Class<?>[] parameterTypes) {
+        Class<?>[] parameters = parameterTypes != null ? parameterTypes : NO_PARAMETERS;
+        String key = type.getName() + '#' + name + Arrays.toString(parameters);
+        Method cached = METHODS.get(key);
+        if (cached != null) return cached;
+
+        Method found = null;
+        try {
+            found = type.getMethod(name, parameters);
+        } catch (NoSuchMethodException publicMiss) {
+            for (Class<?> current = type; current != null && found == null;
+                 current = current.getSuperclass()) {
+                try {
+                    found = current.getDeclaredMethod(name, parameters);
+                    found.setAccessible(true);
+                } catch (NoSuchMethodException absent) {
+                    // Continue with the superclass.
+                } catch (RuntimeException inaccessible) {
+                    found = null;
+                    break;
+                }
+            }
+        } catch (SecurityException denied) {
+            found = null;
+        }
+        if (found != null) METHODS.put(key, found);
+        return found;
+    }
+
+    /**
+     * The SDK caches the first Context in {@code AbsBYDAutoDevice.mContext}. If the
+     * singleton was created earlier with a raw application Context (or by another
+     * component), replace that field so later permission checks see the wrapper.
+     */
+    private static boolean installContext(Object device, Context permissive) {
+        for (Class<?> type = device.getClass(); type != null; type = type.getSuperclass()) {
+            try {
+                Field field = type.getDeclaredField("mContext");
+                field.setAccessible(true);
+                if (field.get(device) != permissive) field.set(device, permissive);
+                return true;
+            } catch (NoSuchFieldException absent) {
+                // Continue with the superclass.
+            } catch (ReflectiveOperationException | RuntimeException failure) {
+                Log.d(TAG, "mContext install failed on " + type.getName() + ": " + failure);
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private static Reply returned(Object value) {
+        return value == null ? new Reply(State.NO_DATA) : new Reply(State.OK, value);
+    }
+
+    /**
+     * Normalize a BYD return value. Some SDK calls return an event object with a public
+     * {@code intValue}/{@code doubleValue} field instead of a plain Number.
+     */
+    static Double asNumber(Object value) {
+        if (value instanceof Number number) return number.doubleValue();
+        if (value == null) return null;
+
+        for (String name : new String[]{"doubleValue", "intValue", "longValue", "floatValue"}) {
+            try {
+                Field field = value.getClass().getField(name);
+                Object raw = field.get(value);
+                if (raw instanceof Number number) return number.doubleValue();
+            } catch (NoSuchFieldException absent) {
+                // Try the next field name.
+            } catch (ReflectiveOperationException | RuntimeException failure) {
+                // An inaccessible field must not hide a usable intValue field.
+            }
+        }
+        for (String name : new String[]{"doubleValue", "intValue", "longValue", "floatValue"}) {
+            try {
+                Method method = value.getClass().getMethod(name);
+                Object raw = method.invoke(value);
+                if (raw instanceof Number number) return number.doubleValue();
+            } catch (NoSuchMethodException absent) {
+                // Try the next method name.
+            } catch (ReflectiveOperationException | RuntimeException failure) {
+                // An inaccessible method must not hide a usable intValue method.
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Only BYD permissions are masked. Everything else delegates to the real application
+     * context, so normal Android permission handling stays intact.
+     */
+    private static final class BydPermissionContext extends ContextWrapper {
+        BydPermissionContext(Context base) {
+            super(base);
+        }
+
+        @Override
+        public Context getApplicationContext() {
+            return this;
+        }
+
+        @Override
+        public int checkPermission(String permission, int pid, int uid) {
+            return isBydPermission(permission) ? PackageManager.PERMISSION_GRANTED
+                    : super.checkPermission(permission, pid, uid);
+        }
+
+        @Override
+        public int checkCallingPermission(String permission) {
+            return isBydPermission(permission) ? PackageManager.PERMISSION_GRANTED
+                    : super.checkCallingPermission(permission);
+        }
+
+        @Override
+        public int checkCallingOrSelfPermission(String permission) {
+            return isBydPermission(permission) ? PackageManager.PERMISSION_GRANTED
+                    : super.checkCallingOrSelfPermission(permission);
+        }
+
+        @Override
+        public int checkSelfPermission(String permission) {
+            return isBydPermission(permission) ? PackageManager.PERMISSION_GRANTED
+                    : super.checkSelfPermission(permission);
+        }
+
+        @Override
+        public void enforcePermission(String permission, int pid, int uid, String message) {
+            if (!isBydPermission(permission)) {
+                super.enforcePermission(permission, pid, uid, message);
+            }
+        }
+
+        @Override
+        public void enforceCallingPermission(String permission, String message) {
+            if (!isBydPermission(permission)) {
+                super.enforceCallingPermission(permission, message);
+            }
+        }
+
+        @Override
+        public void enforceCallingOrSelfPermission(String permission, String message) {
+            if (!isBydPermission(permission)) {
+                super.enforceCallingOrSelfPermission(permission, message);
+            }
+        }
+    }
+
+    static boolean isBydPermission(String permission) {
+        return permission != null && permission.startsWith("android.permission.BYD");
+    }
+
+    /** Local reflection transport, also used inside the daemon. */
+    private static final class DirectTransport implements Transport {
+        private final BydSdk owner;
+        private final Map<String, Object> instances = new ConcurrentHashMap<>();
+
+        DirectTransport(BydSdk owner) {
+            this.owner = owner;
+        }
+
+        @Override
+        public String name() {
+            return "direct";
+        }
+
+        boolean osPermissionGranted(String permission) {
+            return permission != null
+                    && owner.baseContext.checkSelfPermission(permission)
+                    == PackageManager.PERMISSION_GRANTED;
+        }
+
+        void invalidate(String className) {
+            instances.remove(className);
+        }
+
+        @Override
+        public Reply probe(String className, String permission) {
+            Object cached = instances.get(className);
+            if (cached != null) return new Reply(State.OK, cached);
+
+            Class<?> type;
+            try {
+                type = owner.loadClass(className);
+            } catch (ClassNotFoundException | LinkageError | SecurityException missing) {
+                Log.d(TAG, "SDK class missing: " + className + " (" + missing + ")");
+                return new Reply(State.SDK_MISSING);
+            }
+
+            Method getInstance;
+            try {
+                getInstance = type.getMethod("getInstance", Context.class);
+            } catch (NoSuchMethodException missing) {
+                Log.d(TAG, "No getInstance(Context): " + className);
+                return new Reply(State.METHOD_MISSING);
+            } catch (SecurityException denied) {
+                return new Reply(State.DENIED);
+            }
+
+            try {
+                Object resolved = getInstance.invoke(null, owner.context);
+                if (resolved == null) {
+                    Log.d(TAG, "getInstance returned null: " + className);
+                    return new Reply(State.NO_DATA);
+                }
+                boolean installed = installContext(resolved, owner.context);
+                Log.d(TAG, "Device ready: " + className
+                        + " (osPermission=" + osPermissionGranted(permission)
+                        + ", contextInstalled=" + installed + ")");
+                instances.put(className, resolved);
+                return new Reply(State.OK, resolved);
+            } catch (InvocationTargetException failure) {
+                Throwable cause = failure.getCause() != null ? failure.getCause() : failure;
+                State state = cause instanceof SecurityException ? State.DENIED : State.ERROR;
+                Log.d(TAG, "getInstance failed: " + className + " -> " + state + " (" + cause + ")");
+                return new Reply(state);
+            } catch (SecurityException denied) {
+                Log.d(TAG, "getInstance denied: " + className + " (" + denied.getMessage() + ")");
+                return new Reply(State.DENIED);
+            } catch (ReflectiveOperationException | LinkageError | RuntimeException failure) {
+                Log.d(TAG, "getInstance error: " + className + " (" + failure + ")");
+                return new Reply(State.ERROR);
+            }
+        }
+
+        @Override
+        public Reply call(String className, String method, Class<?>[] parameterTypes,
+                          Object[] arguments) {
+            Object instance = instances.get(className);
+            if (instance == null) {
+                Reply probe = probe(className, null);
+                if (probe.state != State.OK) return probe;
+                instance = instances.get(className);
+            }
+            return invoke(instance, method, parameterTypes, arguments);
+        }
+    }
+
+    /**
+     * UID 2000 daemon transport. The socket is bound to loopback and every request
+     * carries a per-process random token; the daemon exposes only {@code probe}/{@code call}.
+     */
+    private static final class ShellTransport implements Transport {
+        private static final int BASE_PORT = 19979;
+        private static final int PORT_TRIES = 3;
+        private static final long RETRY_MS = 30_000L;
+        private static final long CONNECT_TIMEOUT_MS = 1_500L;
+        private static final String DAEMON_CLASS = "uz.bydauto.launcher.BydSdkDaemon";
+
+        private final BydSdk owner;
+        private final String token;
+        private Socket socket;
+        private BufferedReader reader;
+        private PrintWriter writer;
+        private long nextAttemptAt;
+        private String lastError = "";
+
+        ShellTransport(BydSdk owner) {
+            this.owner = owner;
+            byte[] secret = new byte[24];
+            new SecureRandom().nextBytes(secret);
+            this.token = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+        }
+
+        @Override
+        public String name() {
+            return "shell";
+        }
+
+        synchronized String status() {
+            if (socket != null && !socket.isClosed()) return "connected";
+            return "off" + (lastError.isEmpty() ? "" : ": " + lastError);
+        }
+
+        @Override
+        public synchronized Reply probe(String className, String permission) {
+            if (!ensureLocked()) return new Reply(State.ERROR);
+            try {
+                JSONObject request = new JSONObject();
+                request.put("token", token);
+                request.put("op", "probe");
+                request.put("device", className);
+                if (permission != null) request.put("permission", permission);
+                JSONObject response = requestLocked(request);
+                if (response.has("error")) {
+                    lastError = response.optString("error");
+                    return new Reply(State.ERROR);
+                }
+                return BydSdkWire.decodeReply(response);
+            } catch (Exception failure) {
+                closeLocked();
+                lastError = String.valueOf(failure);
+                return new Reply(State.ERROR);
+            }
+        }
+
+        @Override
+        public synchronized Reply call(String className, String method,
+                                       Class<?>[] parameterTypes, Object[] arguments) {
+            Reply first = callOnceLocked(className, method, parameterTypes, arguments);
+            if (first.state != State.ERROR) return first;
+            closeLocked();
+            return callOnceLocked(className, method, parameterTypes, arguments);
+        }
+
+        private Reply callOnceLocked(String className, String method,
+                                     Class<?>[] parameterTypes, Object[] arguments) {
+            if (!ensureLocked()) return new Reply(State.ERROR);
+            try {
+                JSONObject request = new JSONObject();
+                request.put("token", token);
+                request.put("op", "call");
+                request.put("device", className);
+                request.put("method", method);
+                request.put("types", BydSdkWire.encodeTypes(parameterTypes));
+                request.put("args", BydSdkWire.encodeArguments(arguments));
+                JSONObject response = requestLocked(request);
+                if (response.has("error")) {
+                    lastError = response.optString("error");
+                    return new Reply(State.ERROR);
+                }
+                return BydSdkWire.decodeReply(response);
+            } catch (Exception failure) {
+                closeLocked();
+                lastError = String.valueOf(failure);
+                return new Reply(State.ERROR);
+            }
+        }
+
+        private boolean ensureLocked() {
+            if (socket != null && !socket.isClosed()) return true;
+            long now = SystemClock.elapsedRealtime();
+            if (now < nextAttemptAt) return false;
+
+            try {
+                // Reuse a daemon that is already listening with this process token.
+                for (int candidate = BASE_PORT; candidate < BASE_PORT + PORT_TRIES; candidate++) {
+                    if (connectLocked(candidate, 1)) {
+                        lastError = "";
+                        nextAttemptAt = 0L;
+                        return true;
+                    }
+                }
+
+                // A previous app process may still own these ports for up to two minutes.
+                killOldDaemonsLocked();
+                for (int candidate = BASE_PORT; candidate < BASE_PORT + PORT_TRIES; candidate++) {
+                    if (!launchLocked(candidate)) {
+                        // ADB itself is unavailable; another port will not change that.
+                        if (lastError.startsWith("adb ")) break;
+                        continue;
+                    }
+                    if (connectLocked(candidate, 20)) {
+                        lastError = "";
+                        nextAttemptAt = 0L;
+                        return true;
+                    }
+                }
+            } catch (RuntimeException failure) {
+                lastError = String.valueOf(failure);
+            }
+            nextAttemptAt = now + RETRY_MS;
+            if (lastError.isEmpty()) lastError = "daemon unavailable";
+            return false;
+        }
+
+        private void killOldDaemonsLocked() {
+            String command = "for p in $(ps -A -o PID,ARGS | grep ' byd_sdk_daemon$' "
+                    + "| awk '{print $1}'); do kill -9 $p 2>/dev/null; done; "
+                    + "sleep 1; true";
+            LoopbackAdb.exec(command);
+        }
+
+        private boolean launchLocked(int candidate) {
+            String classpath = owner.baseContext.getPackageCodePath();
+            List<File> dexFiles = extractDaemonDex(owner.baseContext);
+            if (dexFiles != null && !dexFiles.isEmpty()) {
+                String tmp = copyDexToTmp(dexFiles);
+                for (File dex : dexFiles) {
+                    classpath += ":" + (tmp != null
+                            ? tmp + "/" + dex.getName()
+                            : dex.getAbsolutePath());
+                }
+            }
+            String command = "CLASSPATH=" + shellQuote(classpath)
+                    + " app_process /system/bin --nice-name=byd_sdk_daemon "
+                    + DAEMON_CLASS + " " + candidate + " " + token + " "
+                    + shellQuote(owner.baseContext.getPackageName())
+                    + " >/data/local/tmp/byd_sdk_daemon.log 2>&1 </dev/null &";
+            LoopbackAdb.Result result = LoopbackAdb.exec(command);
+            if (result.status() != LoopbackAdb.Status.CONNECTED) {
+                lastError = "adb " + result.status().name().toLowerCase();
+                return false;
+            }
+            return true;
+        }
+
+        /**
+         * app_process runs in the shell domain. Copy the extracted dex files to
+         * /data/local/tmp so SELinux/FUSE does not have to grant it access to the
+         * app-specific external directory. Returns null when the copy cannot be
+         * verified; the caller then falls back to the external paths.
+         */
+        private static String copyDexToTmp(List<File> dexFiles) {
+            StringBuilder command = new StringBuilder("mkdir -p /data/local/tmp/byd_sdk_daemon && ");
+            for (File dex : dexFiles) {
+                command.append("cp ").append(shellQuote(dex.getAbsolutePath()))
+                        .append(" /data/local/tmp/byd_sdk_daemon/")
+                        .append(dex.getName()).append(" && ");
+            }
+            command.append("chmod 644 /data/local/tmp/byd_sdk_daemon/*.dex ");
+            command.append("&& echo BYD_DEX_OK");
+            LoopbackAdb.Result result = LoopbackAdb.exec(command.toString());
+            if (result.status() == LoopbackAdb.Status.CONNECTED
+                    && result.details().contains("BYD_DEX_OK")) {
+                return "/data/local/tmp/byd_sdk_daemon";
+            }
+            return null;
+        }
+
+        /**
+         * app_process may only open the primary classes.dex from an APK. Extract every
+         * classes*.dex to the app's external files directory; the shell copy in
+         * {@link #copyDexToTmp(List)} moves them somewhere the daemon can always read.
+         */
+        @SuppressLint("SetWorldReadable")
+        private static List<File> extractDaemonDex(Context context) {
+            File external = context.getExternalFilesDir(null);
+            if (external == null) return null;
+            File directory = new File(external, "byd-sdk-daemon");
+            if (!directory.isDirectory() && !directory.mkdirs()) return null;
+
+            List<File> files = new ArrayList<>();
+            try (ZipFile zip = new ZipFile(context.getPackageCodePath())) {
+                Enumeration<? extends ZipEntry> entries = zip.entries();
+                while (entries.hasMoreElements()) {
+                    ZipEntry entry = entries.nextElement();
+                    String name = entry.getName();
+                    if (!name.startsWith("classes") || !name.endsWith(".dex")) continue;
+                    File target = new File(directory, name);
+                    try (InputStream input = zip.getInputStream(entry);
+                         FileOutputStream output = new FileOutputStream(target)) {
+                        byte[] buffer = new byte[8192];
+                        int read;
+                        while ((read = input.read(buffer)) != -1) {
+                            output.write(buffer, 0, read);
+                        }
+                    }
+                    try {
+                        target.setReadable(true, false);
+                    } catch (SecurityException ignored) {
+                        // External-storage permissions are managed by the FUSE daemon.
+                    }
+                    files.add(target);
+                }
+            } catch (IOException failure) {
+                Log.d(TAG, "daemon dex extraction failed: " + failure);
+                return null;
+            }
+            return files.isEmpty() ? null : files;
+        }
+
+        private boolean connectLocked(int candidate, int attempts) {
+            for (int attempt = 0; attempt < attempts; attempt++) {
+                Socket candidateSocket = new Socket(Proxy.NO_PROXY);
+                try {
+                    candidateSocket.connect(
+                            new InetSocketAddress("127.0.0.1", candidate),
+                            (int) CONNECT_TIMEOUT_MS);
+                    candidateSocket.setSoTimeout(5_000);
+                    BufferedReader candidateReader = new BufferedReader(
+                            new InputStreamReader(candidateSocket.getInputStream(),
+                                    StandardCharsets.UTF_8));
+                    PrintWriter candidateWriter = new PrintWriter(
+                            new OutputStreamWriter(candidateSocket.getOutputStream(),
+                                    StandardCharsets.UTF_8), true);
+
+                    JSONObject hello = new JSONObject();
+                    hello.put("token", token);
+                    hello.put("op", "hello");
+                    candidateWriter.println(hello.toString());
+                    String line = candidateReader.readLine();
+                    if (line != null) {
+                        JSONObject response = new JSONObject(line);
+                        if (response.optBoolean("ok", false)) {
+                            socket = candidateSocket;
+                            reader = candidateReader;
+                            writer = candidateWriter;
+                            return true;
+                        }
+                    }
+                } catch (IOException | JSONException ignored) {
+                    // The daemon may still be starting; retry briefly.
+                }
+                closeQuietly(candidateSocket);
+                try {
+                    Thread.sleep(150L);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        private JSONObject requestLocked(JSONObject request) throws IOException, JSONException {
+            writer.println(request.toString());
+            String line = reader.readLine();
+            if (line == null) throw new IOException("daemon closed the socket");
+            return new JSONObject(line);
+        }
+
+        private void closeLocked() {
+            closeQuietly(socket);
+            socket = null;
+            reader = null;
+            writer = null;
+        }
+
+        private static void closeQuietly(Socket socket) {
+            if (socket == null) return;
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+                // Best effort.
+            }
+        }
+
+        private static String shellQuote(String value) {
+            return "'" + value.replace("'", "'\\''") + "'";
+        }
+    }
+}

@@ -4,6 +4,7 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import android.util.Log;
+
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -59,7 +60,25 @@ final class LoopbackAdb {
         boolean isToken() { return command == AUTH && arg0 == TOKEN && arg1 == 0 && payload.length == 20; }
     }
 
+    private static final class AdbStatusException extends Exception {
+        final Status status;
+        AdbStatusException(Status status) { this.status = status; }
+    }
+
     static Result inspect() {
+        return run(DIAGNOSTIC);
+    }
+
+    /**
+     * Run one shell command through the already-approved loopback ADB service and
+     * return its stdout. The daemon launch uses this; normal diagnostics keep using
+     * {@link #inspect()}.
+     */
+    static Result exec(String command) {
+        return run(nulTerminated(command));
+    }
+
+    private static Result run(byte[] command) {
         try (Socket socket = new Socket(Proxy.NO_PROXY)) {
             try {
                 socket.connect(new InetSocketAddress("127.0.0.1", PORT), 1500);
@@ -70,43 +89,53 @@ final class LoopbackAdb {
             socket.setSoTimeout(3000);
             DataInputStream reader = new DataInputStream(socket.getInputStream());
             DataOutputStream writer = new DataOutputStream(socket.getOutputStream());
-            send(writer, CNXN, LEGACY_VERSION, MAX_PAYLOAD, nulTerminated("host::"));
-            Packet reply = receive(reader);
-            if (reply.command == CNXN) return new Result(Status.AUTH_DISABLED);
-            if (!reply.isToken()) return new Result(Status.FAILED);
-
-            KeyStore.PrivateKeyEntry identity = identity();
-            Signature signer = Signature.getInstance("NONEwithRSA");
-            signer.initSign(identity.getPrivateKey());
-            signer.update(SHA1_DIGEST_INFO);
-            signer.update(reply.payload);
-            send(writer, AUTH, SIGNATURE, 0, signer.sign());
-            reply = receive(reader);
-            if (reply.isToken()) {
-                RSAPublicKey key = (RSAPublicKey) identity.getCertificate().getPublicKey();
-                send(writer, AUTH, PUBLIC_KEY, 0, adbPublicKey(key));
-                socket.setSoTimeout(25_000);
-                try {
-                    reply = receive(reader);
-                } catch (SocketTimeoutException | EOFException | SocketException e) {
-                    return new Result(Status.APPROVAL_REQUIRED);
-                }
-                if (reply.isToken()) return new Result(Status.APPROVAL_REQUIRED);
-                socket.setSoTimeout(3000);
+            try {
+                handshake(reader, writer, socket);
+                return new Result(Status.CONNECTED, readStream(reader, writer, command));
+            } catch (AdbStatusException status) {
+                return new Result(status.status);
             }
-            if (reply.command != CNXN) return new Result(Status.FAILED);
-            return new Result(Status.CONNECTED, readDiagnostic(reader, writer));
         } catch (IOException | GeneralSecurityException e) {
-            Log.w(TAG, "ADB diagnostic failed", e);
+            Log.w(TAG, "ADB command failed", e);
             return new Result(Status.FAILED);
         }
     }
 
-    private static String readDiagnostic(DataInputStream reader, DataOutputStream writer) throws IOException {
-        send(writer, OPEN, STREAM, 0, DIAGNOSTIC);
+    private static void handshake(DataInputStream reader, DataOutputStream writer, Socket socket)
+            throws IOException, GeneralSecurityException, AdbStatusException {
+        send(writer, CNXN, LEGACY_VERSION, MAX_PAYLOAD, nulTerminated("host::"));
+        Packet reply = receive(reader);
+        if (reply.command == CNXN) return;
+        if (!reply.isToken()) throw new AdbStatusException(Status.FAILED);
+
+        KeyStore.PrivateKeyEntry identity = identity();
+        Signature signer = Signature.getInstance("NONEwithRSA");
+        signer.initSign(identity.getPrivateKey());
+        signer.update(SHA1_DIGEST_INFO);
+        signer.update(reply.payload);
+        send(writer, AUTH, SIGNATURE, 0, signer.sign());
+        reply = receive(reader);
+        if (reply.isToken()) {
+            RSAPublicKey key = (RSAPublicKey) identity.getCertificate().getPublicKey();
+            send(writer, AUTH, PUBLIC_KEY, 0, adbPublicKey(key));
+            socket.setSoTimeout(25_000);
+            try {
+                reply = receive(reader);
+            } catch (SocketTimeoutException | EOFException | SocketException e) {
+                throw new AdbStatusException(Status.APPROVAL_REQUIRED);
+            }
+            if (reply.isToken()) throw new AdbStatusException(Status.APPROVAL_REQUIRED);
+            socket.setSoTimeout(3000);
+        }
+        if (reply.command != CNXN) throw new AdbStatusException(Status.FAILED);
+    }
+
+    private static String readStream(DataInputStream reader, DataOutputStream writer, byte[] command)
+            throws IOException {
+        send(writer, OPEN, STREAM, 0, command);
         Packet reply = receive(reader);
         if (reply.command != OKAY || reply.arg0 == 0 || reply.arg1 != STREAM) {
-            throw new IOException("ADB diagnostic stream was not opened");
+            throw new IOException("ADB stream was not opened");
         }
         int remote = reply.arg0;
         ByteArrayOutputStream output = new ByteArrayOutputStream();
@@ -122,7 +151,7 @@ final class LoopbackAdb {
             output.write(reply.payload);
             send(writer, OKAY, STREAM, remote, EMPTY);
         }
-        throw new IOException("Invalid ADB diagnostic response");
+        throw new IOException("Invalid ADB stream response");
     }
 
     private static KeyStore.PrivateKeyEntry identity() throws IOException, GeneralSecurityException {

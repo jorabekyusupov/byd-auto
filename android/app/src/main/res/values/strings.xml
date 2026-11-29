@@ -27,6 +27,10 @@
     <string name="adb_declared">e’lon qilingan</string>
     <string name="adb_allowed">bor</string>
     <string name="adb_denied">yo‘q</string>
+    <string name="adb_bypass">SDK ruxsat ko‘prigi: %1$s</string>
+    <string name="adb_active">faol</string>
+    <string name="adb_inactive">o‘chiq</string>
+    <string name="adb_transport">SDK transporti: %1$s · daemon: %2$s</string>
     <string name="adb_reading_sdk">BYD SDK qiymatlari o‘qilmoqda…</string>
     <string name="adb_target_confirmed">Song Plus EV · DiLink 3.0 qurilma profili mos</string>
     <string name="adb_sample">BYD SDK o‘qishi · %1$s</string>

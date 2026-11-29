@@ -96,6 +96,24 @@ Panoptes 0.1.43.22 kodida fon kollektoriga BYD SDK ichidagi ruxsat tekshiruvini 
 
 MacBookProM2 fizik `trinket`, firmware `15.1.22.2304160.1` da muqobil Android Car interfeysini tekshirdi. `car_service` topilmadi. Tizim ro‘yxatlarida `android.hardware.type.automotive`, `android.car` va `android.car.permission.CAR_ENERGY` ham topilmadi. Tekshirilgan oltita VINTF manifesti va Binder servislarida standart Vehicle HAL ko‘rinmadi. `lshal` qisman ro‘yxat chiqardi va `136` kodi bilan tugadi. Bu chiqish alohida holda HAL yo‘qligini isbotlamaydi. Shu firmware uchun BYD’ning hujjatlashtirilgan, ochiq muqobil o‘qish interfeysi topilmadi. Panoptes’dan mustaqil jonli o‘qish tasdiqlanmadi. [Fizik qurilma tekshiruvi](codex://threads/01a22107-c619-7a80-8de2-16efea4a5b79?hostId=remote-control%3Aenv_e_6a227f02950c8331b8081afe7291d020) · [Android Car energiya ko‘rsatkichlari](https://developer.android.com/reference/android/car/VehiclePropertyIds).
 
+## Launcher 0.2.3 `BydSdk` qatlami
+
+2026-11-28 da `BydTelemetry` ichidagi to‘g‘ridan-to‘g‘ri `Class.forName` va `checkSelfPermission` mantiqi `BydSdk`ga ko‘chirildi. `BydSdk` SDK’ga beriladigan `Context`ni o‘raydi, faqat `android.permission.BYD*` tekshiruvlarini `GRANTED` deb ko‘rsatadi va qurilma singletonlarini keshlaydi. Boshqa Android ruxsatlari haqiqiy ilova kontekstidan tekshiriladi.
+
+Keyin Panoptes uslubidagi `BydSdkDaemon` qo‘shildi. Direct transport `DENIED` qaytarsa, `BydSdk` loopback ADB orqali `app_process`ni `UID 2000` da ishga tushiradi. Daemon APK’dan chiqarilgan `classes*.dex` fayllaridan ko‘tariladi, `127.0.0.1` portida token bilan himoyalangan socket ochadi va SDK chaqiruvlarini o‘sha jarayonda bajaradi. `BydSdk` transportni avtomatik tanlaydi; `BydTelemetry` o‘zgarishni sezmaydi. `assembleDebug` va `lintDebug` o‘tdi: `0` xato, `4` avvaldan mavjud ogohlantirish.
+
+Android 10 ARM64 emulyatorida `app_process` APK classpath’i va alohida `classes2.dex` bilan `BydSdkDaemon` `UID 2000` da ko‘tarildi. `hello`, `probe`, `call` va noto‘g‘ri token rad etilishi tekshirildi; BYD SDK yo‘qligi sabab qurilma javobi `SDK_MISSING` bo‘ldi. Fizik DiLink’da hali sinalmagan.
+
+Kutilgan tekshiruv:
+
+1. **Sozlamalar → ADB diagnostikasi → Tekshirish** ni oching.
+2. Hisobotda `SDK ruxsat ko‘prigi: faol` ko‘rinsin.
+3. `SDK transporti:` qatorida `direct` yoki `shell · daemon: connected` ko‘rinsin.
+4. **BYD SDK javoblari** bo‘limida `Statistic.getElecPercentageValue` uchun `95` kabi son yoki `ruxsat yo‘q` holati yozilsin.
+5. Son chiqsa, joriy transport yetarli. `direct`da `ruxsat yo‘q` qolsa, ADB kaliti tasdiqlanganini tekshiring; `BydSdk` 30 soniyada shell’ni qayta sinaydi.
+6. `shell` transportida ham `ruxsat yo‘q` qolsa, HAL chaqiruvchi UID’ni o‘z jarayonida tekshiryapti.
+7. Daemon sababi kerak bo‘lsa: `adb shell cat /data/local/tmp/byd_sdk_daemon.log`.
+
 [^methods]: [DiLink 3.0 BYD framework metodlari](https://github.com/adricl/byd-tablet-decompiled/blob/63e2044/BYD_Framework_Methods.md)
 [^parser]: [BYD ma’lumotlarini yig‘uvchi kod](https://github.com/samuelvoltarius/panoptes/blob/13a63afb6f102eea5633c9c6ac5397a43da25a47/app/src/main/java/at/greenchili/surfmate/byd/BydDataCollector.java)
 [^apk]: [Launcher APK qurish va o‘rnatish](../../../android/README.md)

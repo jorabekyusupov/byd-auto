@@ -56,6 +56,12 @@ final class DeviceDiagnostics {
         appendAccess(context, report, "Statistic", BydTelemetry.STATISTIC, BydTelemetry.STATISTIC_GET);
         appendAccess(context, report, "Instrument", BydTelemetry.INSTRUMENT, BydTelemetry.INSTRUMENT_GET);
         appendAccess(context, report, "Power", BydTelemetry.POWER, BydTelemetry.POWER_GET);
+        BydSdk sdk = BydSdk.get(context);
+        report.append('\n').append(context.getString(R.string.adb_bypass,
+                context.getString(sdk.bypassActive()
+                        ? R.string.adb_active : R.string.adb_inactive)));
+        report.append('\n').append(context.getString(R.string.adb_transport,
+                sdk.transportName(), sdk.shellStatus()));
         return report.toString().trim();
     }
 
@@ -82,7 +88,7 @@ final class DeviceDiagnostics {
             BydTelemetry.Check check = entry.getValue();
             report.append('\n').append(entry.getKey()).append(" · ");
             if (check.raw() != null) report.append(number.format(check.raw())).append(' ');
-            if (check.state() != BydTelemetry.State.OK) {
+            if (check.state() != BydSdk.State.OK) {
                 int label = switch (check.state()) {
                     case DENIED -> R.string.adb_sdk_denied;
                     case SDK_MISSING -> R.string.adb_sdk_missing;
@@ -99,9 +105,8 @@ final class DeviceDiagnostics {
     private static void appendAccess(Context context, StringBuilder report, String label, String name, String permission) {
         boolean present;
         try {
-            Class.forName(name, false, context.getClassLoader());
-            present = true;
-        } catch (ClassNotFoundException | LinkageError | SecurityException e) {
+            present = BydSdk.get(context).classPresent(name);
+        } catch (RuntimeException unavailable) {
             present = false;
         }
         PackageManager packages = context.getPackageManager();
