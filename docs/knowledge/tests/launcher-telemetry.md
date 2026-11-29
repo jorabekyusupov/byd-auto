@@ -126,6 +126,43 @@ Sinov daemonida aloqa uzilgach getter bir marta qayta yuborildi. Yozish javobi y
 
 `assembleDebug` va `lintDebug` o‘tdi: `0` xato, `4` avvaldan mavjud ogohlantirish. Emulyatorda daemon `Looper.loop` bilan ko‘tarildi va `hello`, `probe`, `reset` tekshirildi. Emulyatorning adbd TCP `5555` porti ilova jarayoniga ochilmagani sabab Launcher’dan to‘liq shell zanjiri emulyatorda tasdiqlanmadi; fizik DiLink sinovi qoladi.
 
+Keyingi `2026-11-29` barqarorlik va audit tuzatishlarida `BydSdkDaemon` asosiy `Looper.prepareMainLooper()` + xatodan tiklanuvchi `Looper.loop()`, `systemContext` fallback va 4 soniyalik chegaralangan HAL chaqiruv navbati (`BoundedLane`) bilan yangilandi; `BydSdkWire` `NaN`/`Infinity` qiymatlarini `NO_DATA`/`null` ko‘rinishida xatosiz kodlaydi va `deadBinder` bayrog‘ini uzatadi; `BydSdk` esa `nohup` start, APK `.stamp` bo‘yicha DEX keshlash, `shell` uchun 60 soniyalik yopishqoq transport, `MISSING_METHODS` keshi va faqat o‘lik Binder’da `invalidate()` qilishni oldi; `BydClimate` harorat birligi qoidasini (`0` = °F, nol bo‘lmagan = °C, diapazon fallback) tuzatdi; `BydTelemetry` `1048575`/`104857.5` sentinellarini filtrlaydi; `DeviceDiagnostics` esa `AC` va `Setting` SDK holati hamda javoblarini ham ko‘rsatadi.
+
+## Fizik Song Plus EV 1-bosqich SDK auditi va `0.2.5` (2026-11-29)
+
+2026-11-29 kuni Wi-Fi ADB orqali fizik `trinket` (`15.1.22.2304160.1`, `com.android.webview 74.0.3729.186`) qurilmasida `BYD-Launcher-0.2.4` read-only 1-bosqich auditi o‘tkazildi:
+
+- **WebView 74 va Bosh ekran:** `0` ta JS/CSS konsol xatosi; `UID 2000 shell` daemon ulanganidan so‘ng `Jonli` holati, `94%` SOC, `440 km`, `63,9 kWh` (`≈ 67,979 kWh`), `76 828 km ODO`, `AC Yoniq` (`32°C`), `Haydovchi isitish 2` tasdiqlandi.
+- **Tasdiqlangan jonli getterlar (`shell` transport):** `Gearbox.getGearboxAutoModeType` (`1` = P), `Speed.getCurrentSpeed` (`0`), `Charging` (`gun=1`, `work=4`, `state=0`, `type=1`, `rest=[255,255]`), `Statistic` (`lastElecConPHM=22`, `totalElecConPHM=20.1`, `totalElecCon=11368.5`, `drivingTime=11.9`), `Tyre.getTyrePressureValue(1..4)` (`[218, 210, 215, 215]` kPa) va `getTyreAirLeakState(1..4)` (`[0,0,0,0]`), `PM2p5.getPM2p5Value` (`[5, 10]` µg/m³), `Bodywork` (`doorState(1..6)=[0,0,0,0,0,0]`, `windowOpenPercent(1..4)=[3,2,3,3]`, `sunroofPosition=2`, `powerLevel=2`), `AC` (`windLevel=1`, `windMode=3`, `cycleMode=1`, `tempCtrlMode=0`, `defrost(1/2)=0/0`), `Setting` (`steeringHeat=0`, `socTarget=0`, `energyFeedback=2`), `Energy` (`energyMode=3`).
+- **Mavjud emas / sentinel qiymatlar:** `Trip 1/2` (`-10011`), `BYD SOH` (`-10011` / metod topilmadi), `Instrument.getOutCarTemperature` (`-10011`), `Bodywork.getBatteryPowerValue` (`-10013` / `65535`), `Bodywork.getKeyBatteryLevel` (`ruxsat yo‘q`), `Tyre.getTyreTemperature` (`metod topilmadi`), `Setting.getIALBrightness/Color` (`-10011`).
+- **Reflection bilan topilgan setter imzolari (chaqirilmadi):** `AC` (`setAcCycleMode(int,int)`, `setAcDefrostState(int,int,int)`, `setAcTemperatureControlMode(int,int)`, `setAcWindLevel(int,int)`, `setAcWindMode(int,int)`); `Setting` (`setEnergyFeedback(int)`, `setSOCTarget(int)`, `setIALArea(int,int)`, `setIALBrightness(int,int,int)`, `setIALColor(int,int,int)`).
+- **`0.2.5` relizi:** `BydSdkDaemon.quitMainLooper()` dagi `Main thread not allowed to quit` xatosi `System.exit(0)` bilan tuzatildi; `BydVehicleStatus` va kengaytirilgan `BydClimate` snapshot’lari orqali barcha tasdiqlangan 2–3-bosqich read-only sensorlar UI’ga ulandi. Setter yozish sinovlari 4–5-bosqichlarda alohida o‘tkaziladi.
+
+## Fizik Song Plus EV tasdiqlangan `0.2.6–0.4.1` natijalari (2026-11-29)
+
+Panoptes’dan butunlay mustaqil `uz.bydauto.launcher` (`UID 2000 shell` daemon) orqali `trinket` (`15.1.22.2304160.1`, Android 10 / WebView `74.0.3729.186`, `1920×1080` / `1280×720` CSS) da quyidagi imkoniyatlar fizik sinovlarda tasdiqlandi (`FATAL EXCEPTION: 0`, `0` ruxsat rad etilishi):
+
+### Tasdiqlangan qo‘shimcha jonli getterlar (`0.2.6–0.2.9`)
+- **Batareya SOH va sig‘im (`BydTelemetry`):** `Statistic.get(1014, STATISTIC_BATTERY_HEALTHY_INDEX)` = **`91%` BYD SOH** (`≈ 65,2 kWh`), `Bodywork.getBatteryCapacity()` = **`126 Ah`**, nominal sig‘im `71,7 kWh`, hisoblangan joriy sig‘im `≈ 67,8–68,4 kWh` (`remainingEnergyKwh ÷ socPct`), hisoblangan SOH `≈ 94,5–95,3%`.
+- **12V, tashqi harorat, aniq probeg va TO:** `Ota.getBatteryPowerVoltage()` = **`13,7 V`**, `AC.getTemprature(4)` = **`+13°C`**, `Statistic.get([0x3D9AA024], double.class)` (`STATISTIC_TOTAL_MILEAGE_ACCURACY`) = **`0,1 km` aniqlikdagi ODO** (`76 828,6 → 76 832,2 km`), `Instrument.get(1007, 0x4C800028)` (`INSTRUMENT_MAINTENANCE_MILEAGE`) = **`20 001 km` (TO)**.
+- **Mahalliy `TripStore` (`0.2.9` → `0.4.0`):** Zavod `Trip 1/2` (`-10011`) va `EC_database.db` ushbu qurilmada yo‘qligi tasdiqlandi. `byd_launcher_trips.xml` (`SharedPreferences.commit()`) `am force-stop` dan keyin saqlanishi hamda haqiqiy **3,6 km** haydashdan so‘ng `Trip 1/2` avtomatik **`3,6 km · 1,3 kWh`** ni hisoblagani tasdiqlandi.
+
+### Tasdiqlangan jonli setterlar (`0.3.0–0.3.1`, Park `P` va `speed == 0` da qaytuvchi sinov)
+| Setter | Sinov | Readback va qaytish | Izoh |
+| --- | --- | --- | --- |
+| `setClimateWindLevel` | `1 → 2 → 1` | **`CONFIRMED` (qaytdi)** | `setAcWindLevel(0, level)` + `AC_WIND_LEVEL_SET` zaxira |
+| `setClimateWindMode` | `foot → face → foot` | **`CONFIRMED` (qaytdi)** | `setAcWindMode(0, code)` (`1=face, 2=face_foot, 3=foot, 4=defrost_foot`) |
+| `setClimateCycleMode` | `internal → external → internal` | **`CONFIRMED` (qaytdi)** | `setAcCycleMode(0, mode)` (`0=external, 1=internal`) |
+| `setClimateDefrost(2)` | `false → true → false` | **`CONFIRMED` (qaytdi)** | Orqa oyna qizdirish (`setAcDefrostState(0, 2, state)`) |
+| `setVehicleRegen` | `high(2) → standard(1) → high(2)` | **`CONFIRMED` (qaytdi)** | Qat’iy Java-qatlam Park himoyasi (`gear == P && speed <= 0.5`); `regenStandardCode=1, regenHighCode=2` |
+| `setClimateSync` | `true → false` | `0.3.1` da `TOUCH_CONTROL (0)` ga o‘tkazildi | OEM kodlash: `0 = SYNC ON`, `1 = SEPARATE` |
+
+- **EV zaryad chegarasi (`ChargeLimit`):** `BYDAutoChargingDevice.getChargeStopCapacityState` ushbu firmware’da yo‘q (`chargeLimitSupported: false`); `Setting.getSOCTarget()` (`0`) esa PHEV haydash SOC-hold funksiyasi bo‘lgani uchun EV’da yozilmaydi.
+
+### MediaSession, Yandex ilovalari va jonli GPS xarita (`0.4.0–0.4.1`)
+- **`0.4.0` fizik sinovi (`0` JS xato, `FATAL EXCEPTION: 0`):** `LauncherNotificationListener` yoqilgach `MediaSessionManager.getActiveSessions` jonli ishladi (`permissionGranted: true`); `AppCatalog.installedApps()` DiLink’da **43 ta ilova** (shu jumladan `ru.yandex.music`, `ru.yandex.yandexnavi`, Google Maps, DiAuto; `ru.yandex.yandexmaps` o‘rnatilmagan) topdi. Barcha asosiy dialoglarda `0 px` overflow tasdiqlandi.
+- **`0.4.1` (`versionCode 15`, qurilmada sinov kutilmoqda):** Yandex Music yopiq bo‘lganda `▶` tugmasi ilovani avtomatik ishga tushirib ijro buyrug‘ini yuboradi (bo‘sh `com.byd.mediacenter` sessiyasi e’tiborsiz qoldiriladi); chap panelga Android `LocationManager` + CartoDB Dark/Voyager jonli GPS xarita plitalari (oflayn Toshkent vector zaxirasi va 1 bosishda `Yandex Navigator` ochish bilan) qo‘shildi.
+
 [^methods]: [DiLink 3.0 BYD framework metodlari](https://github.com/adricl/byd-tablet-decompiled/blob/63e2044/BYD_Framework_Methods.md)
 [^parser]: [BYD ma’lumotlarini yig‘uvchi kod](https://github.com/samuelvoltarius/panoptes/blob/13a63afb6f102eea5633c9c6ac5397a43da25a47/app/src/main/java/at/greenchili/surfmate/byd/BydDataCollector.java)
 [^apk]: [Launcher APK qurish va o‘rnatish](../../../android/README.md)

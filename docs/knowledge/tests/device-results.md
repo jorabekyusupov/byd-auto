@@ -52,7 +52,17 @@ sources:
 | DTC, B-038–B-046 | **Inventar topildi.** diagnosticsrv, autoservice, airconditioning va signature. Birinchi so‘rovda Failed transaction va dexdump xatolari. | ECU ro‘yxati, ruxsatli blok skani, tegishli DTC qiymati. |
 | Rul qisqa bosish, A-030 va B-044/B-046 | **Ishladi.** BTN_THUMB2/290 → OEM AUTO_MEDIA_VOICE, Android 304, XiaoDi oyna. | Uchinchi tomon APK va Android Auto marshruti. |
 | Mandarin uyg‘otish, A-030 | **Ishladi.** 你好小迪, iFlytek logi, oyna ochilgan, shu vaqtda rul hodisasi yo‘q. | O‘zbekcha push-to-talk/mustaqil wake word, mikrofon zonalari. |
-| Markaz va cluster, A-031–A-033 | **Markaziy sirt tasdiqlangan.** 1920 × 1080, Android ikkinchi displey bermagan, xizmat topilmagan. Egasi Concise’ni ko‘rgan. | Cluster/HUD metadata va custom proyeksiya uchun shu firmware’da dalil. |
+| Markaz va cluster, A-031–A-033 | **Markaziy sirt tasdiqlangan.** 1920 × 1080, Android ikkinchi displey bermagan, xizmat topilmadi. Egasi Concise’ni ko‘rgan. | Cluster/HUD metadata va custom proyeksiya uchun shu firmware’da dalil. |
+
+# Mustaqil BYD Launcher (`0.2.4–0.4.1`, 2026-11-29)
+
+| Versiya / Sinov | Fizik Song Plus EV (`trinket`, `15.1.22.2304160.1`) natijasi | Qolgan qism |
+| --- | --- | --- |
+| `0.2.4–0.2.8` Telemetriya va sensorlar | **Tasdiqlandi (`0` crash, `0` ruxsat rad etilishi).** Panoptes’siz `UID 2000` daemon orqali SOC, masofa, `BYD SOH 91%`, `126 Ah`, `12V 13,7 V`, tashqi harorat `+13°C`, `TPMS`, `PM2.5`, 6 eshik, 4 oyna, lyuk, vites, sarf jonli o‘qildi. | — |
+| `0.2.9` Mahalliy `TripStore` va TO | **Tasdiqlandi (`0` crash, `0` JS xato).** `0,1 km` ODO (`0x3D9AA024`), `TO 20 001 km` (`0x4C800028`), `Reset`li `Trip 1/2` (`byd_launcher_trips.xml` `force-stop` dan saqlandi); `0.4.0` da haqiqiy **3,6 km** yurishda `3,6 km · 1,3 kWh` qayd etildi. | `100%` zaryad sanasini keyingi to‘liq zaryadda kuzatish. |
+| `0.3.0–0.3.1` Iqlim va Park-Regen setterlari | **5/6 setter `CONFIRMED` va asl holatga qaytdi.** `WindLevel`, `WindMode`, `CycleMode`, `Defrost(2)`, Park-himoyalangan `Regen` (`1/2`) tasdiqlandi; `0.3.1` da `formatMileage` xatosi tuzatildi va `setClimateSync` `TOUCH_CONTROL (0)` ga o‘tkazildi. | AC yoniq paytda `setClimateSync` ni qayta sinash. |
+| `0.4.0` MediaSession va `AppCatalog` | **Tasdiqlandi (`0` crash, `0` JS xato).** `LauncherNotificationListener` yoqildi (`permissionGranted: true`), 43 ilova (`ru.yandex.music`, `ru.yandex.yandexnavi`, Google Maps, DiAuto) topildi. | — |
+| `0.4.1` 1-bosish Yandex Music + jonli GPS xarita | **APK yig‘ildi va lint (`0` xato) o‘tdi.** Yandex Music yopiq bo‘lganda `▶` ilovani ochib ijro yuboradi; chap panelga `LocationManager` + CartoDB jonli GPS xarita ulandi. | Fizik mashinada `0.4.1` sinovi (GPS fix, plitalar va Yandex Music `▶`). |
 
 [^a][^b][^c][^lab][^space]
 
