@@ -4,11 +4,51 @@ plugins {
 
 def launcherWeb = layout.projectDirectory.dir('../../prototypes/launcher')
 def launcherAssets = layout.buildDirectory.dir('generated/launcher-assets')
+def launcherStyles = launcherWeb.file('launcher.css')
+def compatibleStyles = layout.buildDirectory.file('generated/launcher-style/launcher.css')
+
+def compileLauncherStyles = tasks.register('compileLauncherStyles') {
+    inputs.file(launcherStyles)
+    outputs.file(compatibleStyles)
+
+    doLast {
+        // WebView 74 can resolve custom properties and viewport media queries.
+        // Derive its bounds from the same clamp() values used by the browser prototype.
+        def lengths = [:]
+        def viewportClamp = ~/clamp\(\s*([\d.]+)px,\s*([\d.]+)vw,\s*([\d.]+)px\s*\)/
+        def source = launcherStyles.asFile.getText('UTF-8')
+        def css = source.replaceAll(viewportClamp) { original, minimum, viewport, maximum ->
+            def name = lengths.computeIfAbsent(original) {
+                def property = "--launcher-size-${lengths.size() + 1}"
+                def lowerWidth = minimum.toBigDecimal() * 100 / viewport.toBigDecimal()
+                def upperWidth = maximum.toBigDecimal() * 100 / viewport.toBigDecimal()
+                [property, "${viewport}vw", "${minimum}px", "${maximum}px", lowerWidth, upperWidth]
+            }[0]
+            "var(${name}, ${original})"
+        }
+
+        def fallback = new StringBuilder('@supports not (width: clamp(0px, 1vw, 2px)) {\n  :root {\n')
+        lengths.values().each { name, preferred, minimum, maximum, lowerWidth, upperWidth ->
+            fallback.append("    ${name}: ${preferred};\n")
+        }
+        fallback.append('  }\n')
+        lengths.values().each { name, preferred, minimum, maximum, lowerWidth, upperWidth ->
+            fallback.append("  @media (max-width: ${lowerWidth.toPlainString()}px) { :root { ${name}: ${minimum}; } }\n")
+            fallback.append("  @media (min-width: ${upperWidth.toPlainString()}px) { :root { ${name}: ${maximum}; } }\n")
+        }
+        fallback.append('}\n\n')
+
+        def output = compatibleStyles.get().asFile
+        output.parentFile.mkdirs()
+        output.setText(fallback.toString() + css, 'UTF-8')
+    }
+}
 
 tasks.register('copyLauncherAssets', Sync) {
     from(launcherWeb) {
-        include 'index.html', 'launcher.css', 'launcher.js', 'assistant.js', 'assets/**'
+        include 'index.html', 'launcher.js', 'assistant.js', 'assets/**'
     }
+    from(compileLauncherStyles)
     into(launcherAssets.map { it.dir('launcher') })
 }
 
@@ -21,8 +61,8 @@ android {
         applicationId 'uz.bydauto.launcher'
         minSdk 29
         targetSdk 34
-        versionCode 5
-        versionName '0.2.3'
+        versionCode 6
+        versionName '0.2.4'
     }
 
     sourceSets.main.assets.srcDir(launcherAssets)

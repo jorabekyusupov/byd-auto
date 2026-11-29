@@ -39,7 +39,21 @@
     <main class="workspace" id="main" tabindex="-1">
       <section class="map-panel panel" aria-label="Xarita">
         <div class="map-view" id="map-view" tabindex="0" role="group" aria-label="Toshkent xarita namunasi" aria-describedby="map-help">
-          <canvas id="atlas" aria-hidden="true"></canvas>
+          <div class="map-scene" id="map-scene" aria-hidden="true">
+            <img class="map-atlas" src="assets/atlas.jpg" width="1672" height="941" alt="" draggable="false">
+            <svg class="map-vectors" id="atlas" viewBox="0 0 1672 941">
+              <g class="map-labels" id="map-labels"></g>
+              <g stroke-linecap="round" stroke-linejoin="round">
+                <path class="route-outline" id="route-outline" fill="none" stroke-width="17"></path>
+                <path class="route-line" id="route-line" fill="none" stroke-width="11"></path>
+                <circle class="route-marker" id="route-start" r="13" stroke="#f3f5ef" stroke-width="4"></circle>
+                <g id="route-end">
+                  <path class="route-marker" d="M 0 0 C -10 -14 -22 -26 -22 -41 A 22 22 0 0 1 22 -41 C 22 -26 10 -14 0 0 Z"></path>
+                  <circle class="route-center" cy="-41" r="8"></circle>
+                </g>
+              </g>
+            </svg>
+          </div>
         </div>
         <p class="sr-only" id="map-help">Xaritani surish uchun xaritaga teging yoki klaviaturadagi yo‘nalish tugmalaridan foydalaning.</p>
         <button type="button" class="turn map-overlay" data-dialog="destinations" aria-labelledby="turn-distance turn-street turn-action">

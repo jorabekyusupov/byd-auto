@@ -77,25 +77,15 @@ const climateErrors = {
 const temperatureButtons = document.querySelectorAll("[data-temperature]");
 const seatButtons = document.querySelectorAll("[data-seat-mode]");
 const mapState = { destination: "city", zoom: 1, x: 0, y: 0, expanded: false };
-const canvas = byId("atlas");
-const context = canvas.getContext("2d");
 const mapView = byId("map-view");
 const mapPanel = mapView.closest(".map-panel");
-const mapImage = new Image();
-const atlasSize = { width: 1672, height: 941 };
-const themedAtlas = document.createElement("canvas");
-themedAtlas.width = atlasSize.width;
-themedAtlas.height = atlasSize.height;
+const mapScene = byId("map-scene");
+const atlasSize = byId("atlas").viewBox.baseVal;
 const hiddenWhenExpanded = document.querySelectorAll(".topbar, .widgets, .lower-controls");
-let palette = {};
-let atlasTheme;
-let drawPending = false;
+let mapLayoutPending = false;
 let pointer = null;
 let dialogOpener = null;
 let vehicleValues = null;
-
-mapImage.addEventListener("load", requestMapDraw);
-mapImage.src = "assets/atlas.jpg";
 
 function loadPreference(name, allowed) {
   try {
@@ -127,12 +117,6 @@ function applyPreferences() {
   for (const input of document.querySelectorAll(".segmented input")) {
     input.checked = settings[input.name] === input.value;
   }
-  const style = getComputedStyle(document.documentElement);
-  palette = Object.fromEntries(
-    ["map-base", "map-label", "map-shadow", "route", "outline"]
-      .map((name) => [name, style.getPropertyValue("--" + name).trim()])
-  );
-  requestMapDraw();
 }
 
 function announce(message) {
@@ -207,112 +191,46 @@ window.finishClimateCommand = (result) => {
   }
 };
 
-function requestMapDraw() {
-  if (drawPending) return;
-  drawPending = true;
-  requestAnimationFrame(drawMap);
+function requestMapLayout() {
+  if (mapLayoutPending) return;
+  mapLayoutPending = true;
+  requestAnimationFrame(layoutMap);
 }
 
-function drawMap() {
-  drawPending = false;
+function layoutMap() {
+  mapLayoutPending = false;
   const width = mapView.clientWidth;
   const height = mapView.clientHeight;
   if (!width || !height) return;
 
-  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
-  const bufferWidth = Math.round(width * pixelRatio);
-  const bufferHeight = Math.round(height * pixelRatio);
-  if (canvas.width !== bufferWidth || canvas.height !== bufferHeight) {
-    canvas.width = bufferWidth;
-    canvas.height = bufferHeight;
-  }
-
   const scale = Math.max(width / atlasSize.width, height / atlasSize.height) * mapState.zoom;
-  context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-  context.fillStyle = palette["map-base"];
-  context.fillRect(0, 0, width, height);
-  context.save();
-  context.translate(width / 2 + mapState.x, height / 2 + mapState.y);
-  context.scale(scale, scale);
-  context.translate(-atlasSize.width / 2, -atlasSize.height / 2);
-
-  if (mapImage.complete && mapImage.naturalWidth) {
-    if (atlasTheme !== settings.theme) {
-      // Isolate the photo filter so older WebViews render the route and labels in their own colors.
-      const atlasContext = themedAtlas.getContext("2d");
-      atlasContext.clearRect(0, 0, atlasSize.width, atlasSize.height);
-      atlasContext.filter = settings.theme === "light"
-        ? "invert(.91) hue-rotate(180deg) saturate(.53)"
-        : "brightness(.86) saturate(.88)";
-      atlasContext.drawImage(mapImage, 0, 0, atlasSize.width, atlasSize.height);
-      atlasTheme = settings.theme;
-    }
-    context.globalAlpha = settings.theme === "light" ? .68 : .92;
-    context.drawImage(themedAtlas, 0, 0);
-    context.globalAlpha = 1;
-  }
-
-  drawMapLabels();
-  drawRoute(destinations[mapState.destination].path);
-  context.restore();
+  const x = (width - atlasSize.width * scale) / 2 + mapState.x;
+  const y = (height - atlasSize.height * scale) / 2 + mapState.y;
+  mapScene.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
 }
 
-function drawMapLabels() {
-  context.textAlign = "center";
-  context.textBaseline = "middle";
-  context.lineJoin = "round";
-  context.lineWidth = 5;
+function renderMapLabels() {
+  const labels = byId("map-labels");
   for (const label of mapLabels) {
-    context.save();
-    context.translate(label.x, label.y);
-    context.rotate(label.angle || 0);
-    context.font = (label.weight || 630) + " " + label.size + "px Jakarta, sans-serif";
-    context.strokeStyle = palette["map-shadow"];
-    context.fillStyle = palette["map-label"];
-    context.strokeText(label.name, 0, 0);
-    context.fillText(label.name, 0, 0);
-    context.restore();
+    const text = document.createElementNS(labels.namespaceURI, "text");
+    const angle = (label.angle || 0) * 180 / Math.PI;
+    text.setAttribute("transform", `translate(${label.x} ${label.y}) rotate(${angle})`);
+    text.setAttribute("font-size", label.size);
+    text.setAttribute("font-weight", label.weight || 630);
+    text.textContent = label.name;
+    labels.append(text);
   }
 }
 
-function drawRoute(points) {
+function updateMapRoute(points) {
+  const path = "M " + points.map((point) => point.join(",")).join(" L ");
+  byId("route-outline").setAttribute("d", path);
+  byId("route-line").setAttribute("d", path);
   const [startX, startY] = points[0];
+  byId("route-start").setAttribute("cx", startX);
+  byId("route-start").setAttribute("cy", startY);
   const [endX, endY] = points[points.length - 1];
-  context.beginPath();
-  context.moveTo(startX, startY);
-  for (const [x, y] of points.slice(1)) context.lineTo(x, y);
-  context.lineCap = "round";
-  context.lineJoin = "round";
-  context.strokeStyle = palette.outline;
-  context.lineWidth = 17;
-  context.stroke();
-  context.strokeStyle = palette.route;
-  context.lineWidth = 11;
-  context.stroke();
-
-  context.beginPath();
-  context.arc(startX, startY, 13, 0, Math.PI * 2);
-  context.fillStyle = palette.route;
-  context.fill();
-  context.lineWidth = 4;
-  context.strokeStyle = "#f3f5ef";
-  context.stroke();
-
-  context.save();
-  context.translate(endX, endY);
-  context.beginPath();
-  context.moveTo(0, 0);
-  context.bezierCurveTo(-10, -14, -22, -26, -22, -41);
-  context.arc(0, -41, 22, Math.PI, 0);
-  context.bezierCurveTo(22, -26, 10, -14, 0, 0);
-  context.closePath();
-  context.fillStyle = palette.route;
-  context.fill();
-  context.beginPath();
-  context.arc(0, -41, 8, 0, Math.PI * 2);
-  context.fillStyle = palette.outline;
-  context.fill();
-  context.restore();
+  byId("route-end").setAttribute("transform", `translate(${endX} ${endY})`);
 }
 
 function formatTrackTime(seconds) {
@@ -350,6 +268,7 @@ function switchTrack(step) {
 function updateDestination(id) {
   const destination = destinations[id];
   mapState.destination = id;
+  updateMapRoute(destination.path);
   byId("destination-name").textContent = destination.name;
   byId("destination-meta").textContent = destination.meta;
   byId("turn-distance").textContent = destination.distance;
@@ -358,14 +277,14 @@ function updateDestination(id) {
   for (const button of document.querySelectorAll("[data-destination]")) {
     button.setAttribute("aria-pressed", String(button.dataset.destination === id));
   }
-  requestMapDraw();
+  requestMapLayout();
 }
 
 function changeZoom(change) {
   mapState.zoom = Math.min(2.2, Math.max(0.8, Math.round((mapState.zoom + change) * 100) / 100));
   byId("zoom-in").disabled = mapState.zoom === 2.2;
   byId("zoom-out").disabled = mapState.zoom === 0.8;
-  requestMapDraw();
+  requestMapLayout();
 }
 
 function recenterMap() {
@@ -387,7 +306,7 @@ function setMapExpanded(expanded) {
     else element.style.visibility = expanded ? "hidden" : "";
   });
   button.focus({ preventScroll: true });
-  requestMapDraw();
+  requestMapLayout();
 }
 
 function shiftMap(dx, dy) {
@@ -395,7 +314,7 @@ function shiftMap(dx, dy) {
   const limitY = mapView.clientHeight * .65;
   mapState.x = Math.max(-limitX, Math.min(limitX, mapState.x + dx));
   mapState.y = Math.max(-limitY, Math.min(limitY, mapState.y + dy));
-  requestMapDraw();
+  requestMapLayout();
 }
 
 function present(dialogName, trigger) {
@@ -649,8 +568,7 @@ mapView.addEventListener("pointerup", (event) => {
 
 mapView.addEventListener("lostpointercapture", () => { pointer = null; });
 
-new ResizeObserver(requestMapDraw).observe(mapView);
-document.fonts.ready.then(requestMapDraw);
+new ResizeObserver(requestMapLayout).observe(mapView);
 const clockFormatter = new Intl.DateTimeFormat("uz-UZ", {
   hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Asia/Tashkent",
 });
@@ -744,6 +662,7 @@ if (nativeLauncher && typeof nativeLauncher.vehicleTelemetry === "function") {
 settings.theme = loadPreference("theme", ["dark", "light"]);
 settings.provider = loadPreference("provider", ["navigator", "maps"]);
 applyPreferences();
+renderMapLabels();
 updateDestination("city");
 updateTrack();
 if (nativeClimate) {
