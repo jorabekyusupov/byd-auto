@@ -9,12 +9,14 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 final class VehicleTelemetry {
     private static final long POLL_MS = 5_000;
     private static final long KEEP_LAST_MS = 10 * 60_000;
+    private static final String CLIMATE_LOADING = "{\"status\":\"loading\"}";
     private static final String[] METRICS = {
         "socPct", "estimatedRangeKm", "remainingEnergyKwh", "estimatedCapacityKwh",
         "oemSohPct", "odometerKm", "trip1Km", "trip2Km"
@@ -23,21 +25,29 @@ final class VehicleTelemetry {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final BydTelemetry byd;
+    private final BydClimate climate;
     private final Map<String, Cached> cache = new HashMap<>();
     private final Runnable poll = this::pollSources;
     private boolean visible;
     private boolean polling;
-    private int generation;
+    private boolean climateCommandPending;
+    private volatile int generation;
     private volatile String snapshot = "{\"byd\":\"loading\",\"values\":{}}";
+    private volatile String climateSnapshot = CLIMATE_LOADING;
 
     private record Cached(TelemetryReading reading, long receivedElapsed) {}
 
     VehicleTelemetry(Context context) {
         byd = new BydTelemetry(context);
+        climate = new BydClimate(context);
     }
 
     String snapshot() {
         return snapshot;
+    }
+
+    String climateSnapshot() {
+        return climateSnapshot;
     }
 
     void resume() {
@@ -49,6 +59,7 @@ final class VehicleTelemetry {
     void pause() {
         visible = false;
         generation++;
+        climateSnapshot = CLIMATE_LOADING;
         main.removeCallbacks(poll);
     }
 
@@ -68,16 +79,41 @@ final class VehicleTelemetry {
         });
     }
 
+    void commandClimate(Function<BydClimate, BydClimate.CommandResult> command,
+                        Consumer<BydClimate.CommandResult> complete) {
+        if (!visible || climateCommandPending) {
+            complete.accept(BydClimate.CommandResult.CANCELLED);
+            return;
+        }
+        climateCommandPending = true;
+        int request = generation;
+        worker.execute(() -> {
+            BydClimate.CommandResult result = request == generation
+                    ? command.apply(climate) : BydClimate.CommandResult.CANCELLED;
+            String current = request == generation ? climate.snapshot() : CLIMATE_LOADING;
+            main.post(() -> {
+                climateCommandPending = false;
+                if (worker.isShutdown()) return;
+                if (request == generation) climateSnapshot = current;
+                complete.accept(result);
+            });
+        });
+    }
+
     private void pollSources() {
         if (!visible || polling) return;
         polling = true;
         int request = generation;
         worker.execute(() -> {
             BydTelemetry.Result bydResult = byd.read();
+            String currentClimate = request == generation ? climate.snapshot() : CLIMATE_LOADING;
             main.post(() -> {
                 polling = false;
                 if (!visible) return;
-                if (request == generation) publish(bydResult);
+                if (request == generation) {
+                    publish(bydResult);
+                    climateSnapshot = currentClimate;
+                }
                 main.postDelayed(poll, request == generation ? POLL_MS : 0);
             });
         });

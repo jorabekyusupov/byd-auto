@@ -1,6 +1,6 @@
 # BYD Launcher APK
 
-2023-yilgi Champion’dan oldingi Song Plus EV, DiLink 3.0 / Android 10 uchun. Paket `uz.bydauto.launcher`, versiya `0.2.3`, minimal API 29. Bosh ekran amaldagi HTML, CSS va assetlarni APK ichidan yuklaydi. Android Auto va BYD bosh ekrani tugmalari Android ilovalarini ochadi. 2-bosqich telemetriyasi BYD SDK orqali o‘qiladi. Xarita, musiqa va iqlim ko‘rinishlari namunaviy.
+2023-yilgi Champion’dan oldingi Song Plus EV, DiLink 3.0 / Android 10 uchun. Paket `uz.bydauto.launcher`, versiya `0.2.3`, minimal API 29. Bosh ekran amaldagi HTML, CSS va assetlarni APK ichidan yuklaydi. Android Auto va BYD bosh ekrani tugmalari Android ilovalarini ochadi. Telemetriya va iqlim BYD SDK orqali ulanadi. Xarita va musiqa ko‘rinishlari namunaviy.
 
 ## Qurish va o‘rnatish
 
@@ -31,17 +31,21 @@ Launcher avtomobil signalini oldingi planda har 5 soniyada o‘qiydi. `—` qiym
 
 ### SDK ulanishi
 
-Barcha BYD SDK qurilmalari `BydSdk` orqali olinadi. `BydTelemetry` ham shu qatlamdan foydalanadi; yangi telemetriya yoki boshqaruv qo‘shishda `BydSdk.get(context).device(klass, ruxsat)` va `Device.call(...)` ishlatiladi, to‘g‘ridan-to‘g‘ri `Class.forName` yoki `getInstance` yozilmaydi.
+Barcha BYD SDK qurilmalari `BydSdk.get(context).device(klass, ruxsat)` orqali olinadi. `Device.call(...)` o‘qish uchun, `Device.write(...)` boshqaruv buyruqlari uchun ishlatiladi. Muvaffaqiyatli `void` metod `OK`, SDK’dan `null` qaytargan getter `NO_DATA` holatini beradi.
 
 `BydSdk` SDK’ga beriladigan `Context`ni o‘raydi va faqat `android.permission.BYD*` tekshiruvlarini `GRANTED` deb ko‘rsatadi. Boshqa Android ruxsatlari odatdagidek tekshiriladi. Bu SDK’ning Java qatlamidagi tekshiruvga ta’sir qiladi; Android UID/Binder darajasidagi tekshiruvni o‘zgartirmaydi. Shu sababli ba’zi signature-protected yozuvlar baribir rad etilishi mumkin.
 
-Agar ilova jarayonida SDK `DENIED` qaytarsa, `BydSdk` loopback ADB orqali `BydSdkDaemon`ni `UID 2000` da ishga tushiradi. Daemon `app_process` bilan APK dexlaridan ko‘tariladi, faqat `127.0.0.1` portida token bilan himoyalangan socket ochadi va SDK chaqiruvlarini o‘sha yerda bajaradi. `BydTelemetry` qaysi transport ishlayotganini bilmaydi. ADB kaliti tasdiqlanmagan yoki daemon ko‘tarilmagan bo‘lsa, `BydSdk` direct transportda qoladi. Daemon logi: `/data/local/tmp/byd_sdk_daemon.log`.
+Har bir chaqiruv ilova jarayonida boshlanadi. SDK qurilmasi yoki metodi bu jarayonda mavjud bo‘lmasa yoki ruxsat rad etilsa, `BydSdk` loopback ADB orqali `UID 2000` dagi `BydSdkDaemon`ni sinaydi. Aloqa yo‘qolsa, o‘qish bir marta takrorlanishi mumkin. Yuborilgan yozish buyrug‘ining javobi yo‘qolsa, natija `OUTCOME_UNKNOWN` bo‘ladi. Daemon jurnali `/data/local/tmp/byd_sdk_daemon.log` manzilida.
 
 ```java
 BydSdk.Device statistic = BydSdk.get(context).device(
         BydTelemetry.STATISTIC, BydTelemetry.STATISTIC_GET);
 double soc = statistic.call("getElecPercentageValue").asDouble();
 ```
+
+## Iqlim boshqaruvi
+
+APK’dagi **Iqlim** paneli konditsionerni yoqib-o‘chiradi, haydovchi zonasining haroratini joriy °C yoki °F birligida bir darajaga o‘zgartiradi va old o‘rindiqlarning isitish hamda shamollatish darajalarini boshqaradi. Launcher joriy holatni SDK orqali o‘qiydi va buyruqdan keyin natijani qayta tekshiradi. Tasdiqlanmagan buyruq uchun **Tasdiqlanmadi** holati ko‘rinadi. O‘qib bo‘lmaydigan funksiya `—` bilan ko‘rsatiladi va tugmasi bosilmaydi. Brauzer prototipi namuna holatida ishlaydi. [BYD OpenAPI SDK, 6.6-bo‘lim](https://oip.byd.com/uploads/20210824/46cd2d7c2e878b0a1c6b066967e7f6fd.pdf) · [DiLink qabul sinovi](../docs/knowledge/tests/acceptance.md)
 
 ## Launcher ichidan ADB diagnostikasi
 

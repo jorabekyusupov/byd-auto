@@ -60,13 +60,14 @@ final class DeviceDiagnostics {
         report.append('\n').append(context.getString(R.string.adb_bypass,
                 context.getString(sdk.bypassActive()
                         ? R.string.adb_active : R.string.adb_inactive)));
-        report.append('\n').append(context.getString(R.string.adb_transport,
-                sdk.transportName(), sdk.shellStatus()));
         return report.toString().trim();
     }
 
     static String withTelemetry(Context context, String access, BydTelemetry.Result result) {
         StringBuilder report = new StringBuilder(access).append("\n\n");
+        BydSdk sdk = BydSdk.get(context);
+        report.append(context.getString(R.string.adb_transport,
+                sdk.transportName(), sdk.shellStatus())).append('\n');
         SimpleDateFormat clock = new SimpleDateFormat("HH:mm:ss", Locale.ROOT);
         clock.setTimeZone(TimeZone.getTimeZone("Asia/Tashkent"));
         String time = clock.format(new Date(result.sampledAt()));

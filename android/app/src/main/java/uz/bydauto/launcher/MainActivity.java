@@ -21,6 +21,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Function;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
@@ -213,10 +214,40 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void commandClimate(Function<BydClimate, BydClimate.CommandResult> command) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            telemetry.commandClimate(command, result -> {
+                if (isFinishing() || isDestroyed()) return;
+                page.evaluateJavascript("window.finishClimateCommand(" + JSONObject.quote(result.name()) + ")", null);
+            });
+        });
+    }
+
     private final class LauncherActions {
         @JavascriptInterface
         public String vehicleTelemetry() {
             return telemetry.snapshot();
+        }
+
+        @JavascriptInterface
+        public String vehicleClimate() {
+            return telemetry.climateSnapshot();
+        }
+
+        @JavascriptInterface
+        public void setClimatePower(boolean on) {
+            commandClimate(climate -> climate.setPower(on));
+        }
+
+        @JavascriptInterface
+        public void stepClimateTemperature(int step) {
+            commandClimate(climate -> climate.stepTemperature(step));
+        }
+
+        @JavascriptInterface
+        public void setSeatClimate(int position, boolean heat, int level) {
+            commandClimate(climate -> climate.setSeat(position, heat, level));
         }
 
         @JavascriptInterface

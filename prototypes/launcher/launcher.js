@@ -2,6 +2,7 @@
 
 const byId = (id) => document.getElementById(id);
 const nativeLauncher = window.BydLauncher;
+const nativeClimate = nativeLauncher && typeof nativeLauncher.vehicleClimate === "function";
 
 const routeStart = [[575, 819], [580, 758], [583, 698], [592, 647],
   [607, 563], [595, 551], [586, 536], [588, 520], [597, 505], [620, 490], [649, 500]];
@@ -54,13 +55,25 @@ const mileageSamples = {
 const settings = { theme: "dark", provider: "navigator" };
 const player = { index: 0, seconds: 84, playing: true };
 const climate = {
-  ac: true,
-  temperature: 22,
+  ac: nativeClimate ? null : true,
+  temperature: nativeClimate ? null : 22,
+  unit: "°C",
+  min: 16,
+  max: 30,
   seats: { driver: { heat: 0, cool: 0 }, passenger: { heat: 0, cool: 0 } },
 };
-const temperatureBounds = { min: 16, max: 30 };
+let climateStatus = "loading";
+let climatePending = false;
+let climateFeedback = "";
+let climateFeedbackTimer;
+let lastClimateSnapshot;
 const seatNames = { driver: "Haydovchi", passenger: "Yo‘lovchi" };
 const seatModeNames = { heat: "isitish", cool: "shamollatish" };
+const climateReadStatus = { loading: "O‘qilmoqda", unavailable: "Ulanmagan", denied: "Ruxsat yo‘q" };
+const climateErrors = {
+  DENIED: "Ruxsat yo‘q", UNAVAILABLE: "Mavjud emas", FAILED: "Bajarilmadi",
+  UNCONFIRMED: "Tasdiqlanmadi", CANCELLED: "Bekor qilindi",
+};
 const temperatureButtons = document.querySelectorAll("[data-temperature]");
 const seatButtons = document.querySelectorAll("[data-seat-mode]");
 const mapState = { destination: "city", zoom: 1, x: 0, y: 0, expanded: false };
@@ -127,23 +140,72 @@ function announce(message) {
 }
 
 function renderClimate() {
-  byId("ac-toggle").setAttribute("aria-pressed", String(climate.ac));
-  byId("ac-status").textContent = climate.ac ? "Yoniq" : "O‘chiq";
+  const acButton = byId("ac-toggle");
+  acButton.disabled = climatePending || climate.ac === null;
+  if (climate.ac === null) acButton.removeAttribute("aria-pressed");
+  else acButton.setAttribute("aria-pressed", String(climate.ac));
+  const acStatus = climate.ac === null ? (climateReadStatus[climateStatus] || "Ma’lumot yo‘q")
+    : climate.ac ? "Yoniq" : "O‘chiq";
+  byId("ac-status").textContent = climatePending ? "Yuborilmoqda" : climateFeedback || acStatus;
   const temperature = byId("climate-temperature");
-  temperature.textContent = climate.temperature + "°C";
+  temperature.textContent = climate.temperature === null ? "—" : climate.temperature + climate.unit;
   temperature.toggleAttribute("data-inactive", !climate.ac);
   for (const button of temperatureButtons) {
     const next = climate.temperature + Number(button.dataset.temperature);
-    button.disabled = !climate.ac || next < temperatureBounds.min || next > temperatureBounds.max;
+    button.disabled = climatePending || !climate.ac || climate.temperature === null
+      || next < climate.min || next > climate.max;
   }
   for (const button of seatButtons) {
     const { seat, seatMode } = button.dataset;
     const level = climate.seats[seat][seatMode];
-    button.querySelector(".seat-level").textContent = String(level);
-    button.setAttribute("aria-pressed", String(level > 0));
-    button.setAttribute("aria-label", `${seatNames[seat]} o‘rindig‘ini ${seatModeNames[seatMode]}, daraja ${level}`);
+    button.disabled = climatePending || level === null;
+    button.querySelector(".seat-level").textContent = level === null ? "—" : String(level);
+    if (level === null) button.removeAttribute("aria-pressed");
+    else button.setAttribute("aria-pressed", String(level > 0));
+    const value = level === null ? "mavjud emas" : `daraja ${level}`;
+    button.setAttribute("aria-label", `${seatNames[seat]} o‘rindig‘ini ${seatModeNames[seatMode]}, ${value}`);
   }
 }
+
+function refreshClimate() {
+  const snapshot = nativeLauncher.vehicleClimate();
+  if (snapshot === lastClimateSnapshot) return;
+  const packet = JSON.parse(snapshot);
+  const available = (value) => Number.isInteger(value) ? value : null;
+  climateStatus = packet.status;
+  climate.ac = Number.isInteger(packet.power) ? packet.power === 1 : null;
+  climate.temperature = available(packet.temperature);
+  climate.unit = packet.unit;
+  climate.min = packet.min;
+  climate.max = packet.max;
+  climate.seats.driver = { heat: available(packet.driverHeat), cool: available(packet.driverVent) };
+  climate.seats.passenger = { heat: available(packet.passengerHeat), cool: available(packet.passengerVent) };
+  lastClimateSnapshot = snapshot;
+  renderClimate();
+}
+
+function sendClimateCommand(send) {
+  if (climatePending) return;
+  clearTimeout(climateFeedbackTimer);
+  climateFeedback = "";
+  climatePending = true;
+  renderClimate();
+  send();
+}
+
+window.finishClimateCommand = (result) => {
+  climatePending = false;
+  refreshClimate();
+  climateFeedback = climateErrors[result] || "";
+  announce(climateFeedback || "Iqlim holati tasdiqlandi.");
+  renderClimate();
+  if (climateFeedback) {
+    climateFeedbackTimer = setTimeout(() => {
+      climateFeedback = "";
+      renderClimate();
+    }, 5000);
+  }
+};
 
 function requestMapDraw() {
   if (drawPending) return;
@@ -476,6 +538,10 @@ if (nativeLauncher && typeof nativeLauncher.showDiagnostics === "function") {
 }
 
 byId("ac-toggle").addEventListener("click", () => {
+  if (nativeClimate) {
+    if (climate.ac !== null) sendClimateCommand(() => nativeLauncher.setClimatePower(!climate.ac));
+    return;
+  }
   climate.ac = !climate.ac;
   renderClimate();
   announce(climate.ac ? "Konditsioner yoqildi." : "Konditsioner o‘chirildi.");
@@ -483,7 +549,12 @@ byId("ac-toggle").addEventListener("click", () => {
 
 for (const button of temperatureButtons) {
   button.addEventListener("click", () => {
-    climate.temperature += Number(button.dataset.temperature);
+    const step = Number(button.dataset.temperature);
+    if (nativeClimate) {
+      sendClimateCommand(() => nativeLauncher.stepClimateTemperature(step));
+      return;
+    }
+    climate.temperature += step;
     renderClimate();
     announce(`Konditsioner harorati ${climate.temperature} daraja.`);
   });
@@ -492,7 +563,13 @@ for (const button of temperatureButtons) {
 for (const button of seatButtons) {
   button.addEventListener("click", () => {
     const { seat, seatMode } = button.dataset;
-    const level = (climate.seats[seat][seatMode] + 1) % 3;
+    const current = climate.seats[seat][seatMode];
+    if (current === null) return;
+    const level = (current + 1) % 3;
+    if (nativeClimate) {
+      sendClimateCommand(() => nativeLauncher.setSeatClimate(seat === "driver" ? 1 : 2, seatMode === "heat", level));
+      return;
+    }
     climate.seats[seat][seatMode] = level;
     renderClimate();
     const status = level ? `${level}-daraja` : "o‘chiq";
@@ -604,7 +681,7 @@ if (nativeLauncher && typeof nativeLauncher.vehicleTelemetry === "function") {
   document.querySelector(".gear").hidden = true;
   document.querySelectorAll("[data-browser-telemetry]").forEach((element) => { element.hidden = true; });
   byId("battery-energy-row").hidden = false;
-  byId("climate-heading").textContent = "Iqlim · Namuna";
+  if (!nativeClimate) byId("climate-heading").textContent = "Iqlim · Namuna";
   const fullCharge = document.querySelector(".last-full-charge time");
   fullCharge.removeAttribute("datetime");
   fullCharge.textContent = "—";
@@ -669,4 +746,14 @@ settings.provider = loadPreference("provider", ["navigator", "maps"]);
 applyPreferences();
 updateDestination("city");
 updateTrack();
-renderClimate();
+if (nativeClimate) {
+  refreshClimate();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshClimate();
+  });
+  setInterval(() => {
+    if (!document.hidden) refreshClimate();
+  }, 1000);
+} else {
+  renderClimate();
+}

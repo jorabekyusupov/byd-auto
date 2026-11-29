@@ -108,11 +108,17 @@ Kutilgan tekshiruv:
 
 1. **Sozlamalar → ADB diagnostikasi → Tekshirish** ni oching.
 2. Hisobotda `SDK ruxsat ko‘prigi: faol` ko‘rinsin.
-3. `SDK transporti:` qatorida `direct` yoki `shell · daemon: connected` ko‘rinsin.
+3. `So‘nggi SDK transporti` qatorida `direct` yoki `shell` ko‘rinsin. Har bir SDK chaqiruvi avval `direct` yo‘lini sinaydi.
 4. **BYD SDK javoblari** bo‘limida `Statistic.getElecPercentageValue` uchun `95` kabi son yoki `ruxsat yo‘q` holati yozilsin.
 5. Son chiqsa, joriy transport yetarli. `direct`da `ruxsat yo‘q` qolsa, ADB kaliti tasdiqlanganini tekshiring; `BydSdk` 30 soniyada shell’ni qayta sinaydi.
 6. `shell` transportida ham `ruxsat yo‘q` qolsa, HAL chaqiruvchi UID’ni o‘z jarayonida tekshiryapti.
 7. Daemon sababi kerak bo‘lsa: `adb shell cat /data/local/tmp/byd_sdk_daemon.log`.
+
+## Iqlim boshqaruvi va transport sinovi
+
+Android 10 emulyatorida sinov SDK’si bilan AC yoqish va o‘chirish, °C va °F harorat qadami, old o‘rindiqlarning isitish va shamollatishi hamda mavjud bo‘lmagan funksiya tekshirildi. SDK buyruqni qabul qilib, holat o‘zgarmaganida natija tasdiqlanmadi. Haqiqiy SDK’siz APK noma’lum qiymatlarni `—` bilan ko‘rsatdi va iqlim tugmalarini o‘chirdi.
+
+Sinov daemonida aloqa uzilgach getter bir marta qayta yuborildi. Yozish javobi yo‘qolganda daemon faqat bitta buyruq oldi va `OUTCOME_UNKNOWN` qaytdi. Shell uzilgandan keyin `direct` orqali ochilgan metodlar ishladi. Fizik DiLink’da iqlim boshqaruvi [T-05](acceptance.md) bo‘yicha tekshiriladi.
 
 [^methods]: [DiLink 3.0 BYD framework metodlari](https://github.com/adricl/byd-tablet-decompiled/blob/63e2044/BYD_Framework_Methods.md)
 [^parser]: [BYD ma’lumotlarini yig‘uvchi kod](https://github.com/samuelvoltarius/panoptes/blob/13a63afb6f102eea5633c9c6ac5397a43da25a47/app/src/main/java/at/greenchili/surfmate/byd/BydDataCollector.java)

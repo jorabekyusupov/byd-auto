@@ -55,7 +55,7 @@ import java.util.zip.ZipFile;
  * <p>When the local process is still denied, the same device is resolved in a
  * {@code UID 2000} daemon launched through the on-device ADB bridge. That is the
  * Panoptes-compatible path: the daemon owns a permissive Context and the app talks to
- * it over an authenticated loopback socket. Callers never see which transport won.
+ * it over an authenticated loopback socket. The direct transport is tried for each call.
  *
  * <p><b>Scope:</b> this does not change the app UID or grant OS permissions. If a
  * particular HAL re-checks the caller UID in its own process, even the shell daemon
@@ -67,7 +67,7 @@ final class BydSdk {
     private static final Map<String, Method> METHODS = new ConcurrentHashMap<>();
 
     /** Result of an SDK device/method probe. */
-    enum State { OK, DENIED, SDK_MISSING, METHOD_MISSING, NO_DATA, ERROR }
+    enum State { OK, DENIED, SDK_MISSING, METHOD_MISSING, NO_DATA, ERROR, OUTCOME_UNKNOWN }
 
     /** One reflected SDK call. {@code value} is the raw return value when state is OK. */
     record Reply(State state, Object value) {
@@ -139,20 +139,18 @@ final class BydSdk {
 
         Reply call(String method, Class<?>[] parameterTypes, Object... arguments) {
             if (state != State.OK) return new Reply(state);
-            return owner.call(this, method, parameterTypes, arguments);
+            return owner.call(this, method, parameterTypes, arguments, false);
         }
 
         Reply call(String method, Class<?> parameterType, Object argument) {
             return call(method, new Class<?>[]{parameterType}, argument);
         }
-    }
 
-    private interface Transport {
-        Reply probe(String className, String permission);
-
-        Reply call(String className, String method, Class<?>[] parameterTypes, Object[] arguments);
-
-        String name();
+        /** A write can switch transports after a local denial. The daemon request is never replayed. */
+        Reply write(String method, Class<?>[] parameterTypes, Object... arguments) {
+            if (state != State.OK) return new Reply(state);
+            return owner.call(this, method, parameterTypes, arguments, true);
+        }
     }
 
     @SuppressLint("StaticFieldLeak")
@@ -163,7 +161,7 @@ final class BydSdk {
     private final DirectTransport direct;
     private final ShellTransport shell;
     private final Map<String, Device> devices = new ConcurrentHashMap<>();
-    private volatile Transport active;
+    private volatile String lastTransport = "direct";
 
     private BydSdk(Context context, boolean useApplicationContext, boolean allowShell) {
         Context raw = context instanceof BydPermissionContext
@@ -173,7 +171,6 @@ final class BydSdk {
         this.context = new BydPermissionContext(this.baseContext);
         this.direct = new DirectTransport(this);
         this.shell = allowShell ? new ShellTransport(this) : null;
-        this.active = direct;
     }
 
     static BydSdk get(Context context) {
@@ -205,7 +202,7 @@ final class BydSdk {
     }
 
     String transportName() {
-        return active.name();
+        return lastTransport;
     }
 
     String shellStatus() {
@@ -230,8 +227,8 @@ final class BydSdk {
     }
 
     /**
-     * Resolve one BYD device class. A local success stays local; a local denial is
-     * retried in the shell daemon. Only {@link State#OK} is cached so a later permission
+     * Resolve one BYD device class. If local resolution fails, try the shell daemon.
+     * Only {@link State#OK} is cached so a later permission
      * grant or daemon start can recover without restarting the app.
      */
     Device device(String className, String permission) {
@@ -244,14 +241,12 @@ final class BydSdk {
             cached = devices.get(className);
             if (cached != null) return cached;
 
-            Reply probe = active.probe(className, permission);
-            if (probe.state != State.OK && shell != null && active == direct) {
+            lastTransport = "direct";
+            Reply probe = direct.probe(className, permission);
+            if (probe.state != State.OK && shell != null) {
                 Reply shellProbe = shell.probe(className, permission);
-                if (shellProbe.state == State.OK) {
-                    active = shell;
-                    probe = shellProbe;
-                } else if (shellProbe.state != State.ERROR) {
-                    // The shell is authoritative when it actually answered.
+                if (shellProbe.state != State.ERROR && useShellReply(probe, shellProbe)) {
+                    lastTransport = "shell";
                     probe = shellProbe;
                 }
             }
@@ -263,16 +258,25 @@ final class BydSdk {
         }
     }
 
-    private Reply call(Device device, String method, Class<?>[] parameterTypes, Object[] arguments) {
-        Reply reply = active.call(device.className, method, parameterTypes, arguments);
-        if (reply.state == State.DENIED && shell != null && active == direct) {
-            Reply shellReply = shell.call(device.className, method, parameterTypes, arguments);
-            if (shellReply.state != State.ERROR) {
-                active = shell;
+    private Reply call(Device device, String method, Class<?>[] parameterTypes, Object[] arguments,
+                       boolean write) {
+        lastTransport = "direct";
+        Reply receiver = direct.probe(device.className, device.permission);
+        Reply reply = receiver.isOk() ? invoke(receiver.value(), method, parameterTypes, arguments) : receiver;
+        if (shell != null && (!receiver.isOk() || reply.state == State.DENIED
+                || reply.state == State.METHOD_MISSING)) {
+            Reply shellReply = shell.call(device.className, method, parameterTypes, arguments, write);
+            if (shellReply != null && useShellReply(reply, shellReply)) {
+                lastTransport = "shell";
                 return shellReply;
             }
         }
         return reply;
+    }
+
+    private static boolean useShellReply(Reply directReply, Reply shellReply) {
+        return !(directReply.state == State.DENIED && (shellReply.state == State.SDK_MISSING
+                || shellReply.state == State.METHOD_MISSING));
     }
 
     /** Forget one device, e.g. after its binder died. It is re-resolved on next use. */
@@ -285,10 +289,11 @@ final class BydSdk {
     private static Reply invoke(Object receiver, String name, Class<?>[] parameterTypes,
                                 Object... arguments) {
         if (receiver == null) return new Reply(State.NO_DATA);
-        Method method = findMethod(receiver.getClass(), name, parameterTypes);
-        if (method == null) return new Reply(State.METHOD_MISSING);
         try {
-            return returned(method.invoke(receiver, arguments));
+            Method method = findMethod(receiver.getClass(), name, parameterTypes);
+            if (method == null) return new Reply(State.METHOD_MISSING);
+            Object value = method.invoke(receiver, arguments);
+            return method.getReturnType() == void.class ? new Reply(State.OK) : returned(value);
         } catch (InvocationTargetException failure) {
             Throwable cause = failure.getCause() != null ? failure.getCause() : failure;
             return new Reply(cause instanceof SecurityException ? State.DENIED : State.ERROR);
@@ -452,17 +457,12 @@ final class BydSdk {
     }
 
     /** Local reflection transport, also used inside the daemon. */
-    private static final class DirectTransport implements Transport {
+    private static final class DirectTransport {
         private final BydSdk owner;
         private final Map<String, Object> instances = new ConcurrentHashMap<>();
 
         DirectTransport(BydSdk owner) {
             this.owner = owner;
-        }
-
-        @Override
-        public String name() {
-            return "direct";
         }
 
         boolean osPermissionGranted(String permission) {
@@ -475,8 +475,7 @@ final class BydSdk {
             instances.remove(className);
         }
 
-        @Override
-        public Reply probe(String className, String permission) {
+        Reply probe(String className, String permission) {
             Object cached = instances.get(className);
             if (cached != null) return new Reply(State.OK, cached);
 
@@ -496,6 +495,8 @@ final class BydSdk {
                 return new Reply(State.METHOD_MISSING);
             } catch (SecurityException denied) {
                 return new Reply(State.DENIED);
+            } catch (LinkageError | RuntimeException failure) {
+                return new Reply(State.ERROR);
             }
 
             try {
@@ -523,25 +524,13 @@ final class BydSdk {
                 return new Reply(State.ERROR);
             }
         }
-
-        @Override
-        public Reply call(String className, String method, Class<?>[] parameterTypes,
-                          Object[] arguments) {
-            Object instance = instances.get(className);
-            if (instance == null) {
-                Reply probe = probe(className, null);
-                if (probe.state != State.OK) return probe;
-                instance = instances.get(className);
-            }
-            return invoke(instance, method, parameterTypes, arguments);
-        }
     }
 
     /**
      * UID 2000 daemon transport. The socket is bound to loopback and every request
      * carries a per-process random token; the daemon exposes only {@code probe}/{@code call}.
      */
-    private static final class ShellTransport implements Transport {
+    private static final class ShellTransport {
         private static final int BASE_PORT = 19979;
         private static final int PORT_TRIES = 3;
         private static final long RETRY_MS = 30_000L;
@@ -563,18 +552,12 @@ final class BydSdk {
             this.token = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
         }
 
-        @Override
-        public String name() {
-            return "shell";
-        }
-
         synchronized String status() {
             if (socket != null && !socket.isClosed()) return "connected";
             return "off" + (lastError.isEmpty() ? "" : ": " + lastError);
         }
 
-        @Override
-        public synchronized Reply probe(String className, String permission) {
+        synchronized Reply probe(String className, String permission) {
             if (!ensureLocked()) return new Reply(State.ERROR);
             try {
                 JSONObject request = new JSONObject();
@@ -595,37 +578,46 @@ final class BydSdk {
             }
         }
 
-        @Override
-        public synchronized Reply call(String className, String method,
-                                       Class<?>[] parameterTypes, Object[] arguments) {
-            Reply first = callOnceLocked(className, method, parameterTypes, arguments);
-            if (first.state != State.ERROR) return first;
-            closeLocked();
-            return callOnceLocked(className, method, parameterTypes, arguments);
-        }
-
-        private Reply callOnceLocked(String className, String method,
-                                     Class<?>[] parameterTypes, Object[] arguments) {
-            if (!ensureLocked()) return new Reply(State.ERROR);
+        /** Null means the daemon could not be reached, or a read could not be recovered. */
+        synchronized Reply call(String className, String method, Class<?>[] parameterTypes,
+                                Object[] arguments, boolean write) {
+            JSONObject request = new JSONObject();
             try {
-                JSONObject request = new JSONObject();
                 request.put("token", token);
                 request.put("op", "call");
                 request.put("device", className);
                 request.put("method", method);
                 request.put("types", BydSdkWire.encodeTypes(parameterTypes));
                 request.put("args", BydSdkWire.encodeArguments(arguments));
-                JSONObject response = requestLocked(request);
-                if (response.has("error")) {
-                    lastError = response.optString("error");
-                    return new Reply(State.ERROR);
-                }
-                return BydSdkWire.decodeReply(response);
-            } catch (Exception failure) {
-                closeLocked();
+            } catch (JSONException failure) {
                 lastError = String.valueOf(failure);
                 return new Reply(State.ERROR);
             }
+
+            if (!ensureLocked()) return null;
+            try {
+                return readReplyLocked(request);
+            } catch (IOException | JSONException failure) {
+                closeLocked();
+                lastError = String.valueOf(failure);
+                if (write) return new Reply(State.OUTCOME_UNKNOWN);
+            }
+
+            if (!ensureLocked()) return null;
+            try {
+                return readReplyLocked(request);
+            } catch (IOException | JSONException failure) {
+                closeLocked();
+                lastError = String.valueOf(failure);
+                return null;
+            }
+        }
+
+        private Reply readReplyLocked(JSONObject request) throws IOException, JSONException {
+            JSONObject response = requestLocked(request);
+            if (!response.has("state")) throw new IOException("invalid SDK reply");
+            if (response.has("error")) lastError = response.optString("error");
+            return BydSdkWire.decodeReply(response);
         }
 
         private boolean ensureLocked() {
@@ -806,6 +798,7 @@ final class BydSdk {
 
         private JSONObject requestLocked(JSONObject request) throws IOException, JSONException {
             writer.println(request.toString());
+            if (writer.checkError()) throw new IOException("could not write SDK request");
             String line = reader.readLine();
             if (line == null) throw new IOException("daemon closed the socket");
             return new JSONObject(line);
