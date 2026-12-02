@@ -96,6 +96,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         telemetry.close();
+        media.close();
         if (diagnosticsDialog != null) diagnosticsDialog.dismiss();
         diagnostics.shutdownNow();
         page.removeJavascriptInterface("BydLauncher");
@@ -221,6 +222,36 @@ public final class MainActivity extends Activity {
             notifications.cancel(RETURN_NOTIFICATION);
             showAppError("music", R.string.music_failed);
         }
+    }
+
+    /**
+     * Last resort when Yandex Music refuses background playback: open it, press Play,
+     * then bring the Launcher back to the front.
+     */
+    private void playMusicAndReturn() {
+        String pkg = AppCatalog.YANDEX_MUSIC;
+        Intent launch = appCatalog.buildAppLaunchIntent(pkg);
+        if (launch == null) {
+            showAppError("music", R.string.music_unavailable);
+            return;
+        }
+        try {
+            startActivity(launch);
+        } catch (ActivityNotFoundException | SecurityException error) {
+            showAppError("music", R.string.music_failed);
+            return;
+        }
+        page.postDelayed(() -> media.dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY, pkg), 1_400L);
+        page.postDelayed(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            Intent back = new Intent(this, MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            try {
+                startActivity(back);
+            } catch (RuntimeException ignored) {
+                showReturnNotification();
+            }
+        }, 2_600L);
     }
 
     private void openMap(String provider, String query, double lat, double lon) {
@@ -461,10 +492,10 @@ public final class MainActivity extends Activity {
             if (("toggle".equals(action) || "play".equals(action))
                     && !media.hasActiveController()
                     && appCatalog.isInstalled(AppCatalog.YANDEX_MUSIC)) {
-                media.dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY, AppCatalog.YANDEX_MUSIC);
-                runOnUiThread(() -> {
-                    if (!isFinishing() && !isDestroyed()) {
-                        MainActivity.this.openMusicAndMaybePlay(true);
+                // Start Yandex Music in the background so the Launcher stays on screen.
+                media.playInBackground(AppCatalog.YANDEX_MUSIC, playing -> {
+                    if (!playing && !isFinishing() && !isDestroyed()) {
+                        MainActivity.this.playMusicAndReturn();
                     }
                 });
                 return true;

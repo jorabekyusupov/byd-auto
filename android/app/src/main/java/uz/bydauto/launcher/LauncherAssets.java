@@ -59,8 +59,6 @@ final class LauncherAssets extends WebViewClient {
 
     private static boolean isAllowedMapTileHost(String authority) {
         if (authority == null) return false;
-        return authority.endsWith(".basemaps.cartocdn.com")
-                || authority.equals("tile.openstreetmap.org")
-                || authority.endsWith(".tile.openstreetmap.org");
+        return authority.equals("core-renderer-tiles.maps.yandex.net");
     }
 }

@@ -5,13 +5,18 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
+import android.media.browse.MediaBrowser;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
+import android.service.media.MediaBrowserService;
 import android.util.Base64;
 import android.view.KeyEvent;
 
@@ -39,6 +44,19 @@ final class MediaBridge {
     private final MediaSessionManager sessionManager;
     private final AudioManager audioManager;
     private final PackageManager packageManager;
+
+    private static final long BROWSER_CONNECT_TIMEOUT_MS = 4_000L;
+    private static final long PLAY_CONFIRM_TIMEOUT_MS = 3_500L;
+    private static final long PLAY_POLL_MS = 250L;
+
+    /** Result of {@link #playInBackground}: true once the player reports PLAYING/BUFFERING. */
+    interface PlayResult {
+        void done(boolean playing);
+    }
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private MediaBrowser browser;
+    private int playAttempt;
 
     private String cachedArtKey = "";
     private String cachedArtDataUrl = "";
@@ -104,6 +122,194 @@ final class MediaBridge {
         } catch (JSONException impossible) {
             return "{\"permissionGranted\":false,\"active\":false,\"playing\":false,\"state\":\"none\"}";
         }
+    }
+
+    /**
+     * Starts playback in {@code pkg} without bringing its UI to the front.
+     *
+     * <p>First connects to the player's {@link MediaBrowserService} (the same entry point
+     * Android Auto uses), which starts the player's service and hands back its session token,
+     * then calls {@code play()}. If the player refuses the browser connection, an explicit
+     * {@code MEDIA_BUTTON} broadcast to its receiver is tried. The callback runs on the main
+     * thread exactly once; {@code false} means playback could not be confirmed.
+     */
+    void playInBackground(String pkg, PlayResult result) {
+        main.post(() -> {
+            int attempt = ++playAttempt;
+            disconnectBrowser();
+            PlayResult once = new PlayResult() {
+                private boolean delivered;
+
+                @Override
+                public void done(boolean playing) {
+                    if (delivered || attempt != playAttempt) return;
+                    delivered = true;
+                    result.done(playing);
+                }
+            };
+            ComponentName service = findBrowserService(pkg);
+            if (service == null) {
+                playWithMediaButton(pkg, once);
+                return;
+            }
+            MediaBrowser[] holder = new MediaBrowser[1];
+            Runnable timeout = () -> {
+                if (browser == holder[0]) disconnectBrowser();
+                playWithMediaButton(pkg, once);
+            };
+            holder[0] = new MediaBrowser(appContext, service, new MediaBrowser.ConnectionCallback() {
+                @Override
+                public void onConnected() {
+                    main.removeCallbacks(timeout);
+                    if (attempt != playAttempt) return;
+                    try {
+                        MediaController controller = new MediaController(appContext, holder[0].getSessionToken());
+                        if (isPlaying(controller)) {
+                            once.done(true);
+                            return;
+                        }
+                        controller.getTransportControls().play();
+                        awaitPlaying(() -> isPlaying(controller), attempt, playing -> {
+                            if (playing) once.done(true);
+                            else playWithMediaButton(pkg, once);
+                        });
+                    } catch (RuntimeException failed) {
+                        playWithMediaButton(pkg, once);
+                    }
+                }
+
+                @Override
+                public void onConnectionFailed() {
+                    main.removeCallbacks(timeout);
+                    if (browser == holder[0]) browser = null;
+                    playWithMediaButton(pkg, once);
+                }
+
+                @Override
+                public void onConnectionSuspended() {
+                    if (browser == holder[0]) browser = null;
+                }
+            }, null);
+            browser = holder[0];
+            main.postDelayed(timeout, BROWSER_CONNECT_TIMEOUT_MS);
+            try {
+                holder[0].connect();
+            } catch (RuntimeException failed) {
+                main.removeCallbacks(timeout);
+                browser = null;
+                playWithMediaButton(pkg, once);
+            }
+        });
+    }
+
+    private void playWithMediaButton(String pkg, PlayResult result) {
+        int attempt = playAttempt;
+        long now = SystemClock.uptimeMillis();
+        ComponentName receiver = findMediaButtonReceiver(pkg);
+        if (receiver != null) {
+            for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+                Intent intent = new Intent(Intent.ACTION_MEDIA_BUTTON)
+                        .setComponent(receiver)
+                        .putExtra(Intent.EXTRA_KEY_EVENT,
+                                new KeyEvent(now, now, action, KeyEvent.KEYCODE_MEDIA_PLAY, 0));
+                try {
+                    appContext.sendBroadcast(intent);
+                } catch (RuntimeException ignored) {
+                    // Confirmation below reports the failure.
+                }
+            }
+        }
+        if (!LauncherNotificationListener.isEnabled(appContext)) {
+            // Without session access the result cannot be verified.
+            result.done(false);
+            return;
+        }
+        awaitPlaying(() -> isPlaying(findController(pkg)), attempt, result);
+    }
+
+    private interface PlayingCheck {
+        boolean playing();
+    }
+
+    private void awaitPlaying(PlayingCheck check, int attempt, PlayResult result) {
+        long deadline = SystemClock.uptimeMillis() + PLAY_CONFIRM_TIMEOUT_MS;
+        Runnable poll = new Runnable() {
+            @Override
+            public void run() {
+                if (attempt != playAttempt) return;
+                boolean playing;
+                try {
+                    playing = check.playing();
+                } catch (RuntimeException failed) {
+                    playing = false;
+                }
+                if (playing) {
+                    result.done(true);
+                } else if (SystemClock.uptimeMillis() >= deadline) {
+                    result.done(false);
+                } else {
+                    main.postDelayed(this, PLAY_POLL_MS);
+                }
+            }
+        };
+        main.postDelayed(poll, PLAY_POLL_MS);
+    }
+
+    private static boolean isPlaying(MediaController controller) {
+        if (controller == null) return false;
+        PlaybackState pb = controller.getPlaybackState();
+        if (pb == null) return false;
+        int state = pb.getState();
+        return state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
+                || state == PlaybackState.STATE_CONNECTING;
+    }
+
+    private MediaController findController(String pkg) {
+        if (sessionManager == null) return null;
+        try {
+            List<MediaController> sessions = sessionManager.getActiveSessions(
+                    LauncherNotificationListener.componentName(appContext));
+            if (sessions == null) return null;
+            for (MediaController c : sessions) {
+                if (c != null && pkg.equals(c.getPackageName())) return c;
+            }
+        } catch (SecurityException denied) {
+            return null;
+        }
+        return null;
+    }
+
+    private ComponentName findBrowserService(String pkg) {
+        Intent query = new Intent(MediaBrowserService.SERVICE_INTERFACE).setPackage(pkg);
+        List<ResolveInfo> found = packageManager.queryIntentServices(query, 0);
+        if (found == null || found.isEmpty() || found.get(0).serviceInfo == null) return null;
+        return new ComponentName(pkg, found.get(0).serviceInfo.name);
+    }
+
+    private ComponentName findMediaButtonReceiver(String pkg) {
+        Intent query = new Intent(Intent.ACTION_MEDIA_BUTTON).setPackage(pkg);
+        List<ResolveInfo> found = packageManager.queryBroadcastReceivers(query, 0);
+        if (found == null || found.isEmpty() || found.get(0).activityInfo == null) return null;
+        return new ComponentName(pkg, found.get(0).activityInfo.name);
+    }
+
+    private void disconnectBrowser() {
+        MediaBrowser current = browser;
+        browser = null;
+        if (current != null) {
+            try {
+                current.disconnect();
+            } catch (RuntimeException ignored) {
+                // Already gone.
+            }
+        }
+    }
+
+    void close() {
+        main.post(() -> {
+            playAttempt++;
+            disconnectBrowser();
+        });
     }
 
     boolean hasActiveController() {

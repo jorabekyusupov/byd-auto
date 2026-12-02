@@ -835,7 +835,11 @@ function latLonToWorldPx(lat, lon, zoom) {
   const clampedLat = Math.max(-85.0511, Math.min(85.0511, lat));
   const rad = clampedLat * Math.PI / 180;
   const x = (lon + 180) / 360 * n;
-  const y = (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2 * n;
+  // Yandex raster tiles use elliptical Mercator (EPSG:3395), not Web Mercator.
+  const e = 0.0818191908426;
+  const esin = e * Math.sin(rad);
+  const merc = Math.log(Math.tan(Math.PI / 4 + rad / 2) * Math.pow((1 - esin) / (1 + esin), e / 2));
+  const y = (1 - merc / Math.PI) / 2 * n;
   return { x: x, y: y };
 }
 
@@ -863,8 +867,8 @@ function renderLiveMap() {
   const maxTx = Math.floor((topLeftX + width) / 256) + 1;
   const minTy = Math.max(0, Math.floor(topLeftY / 256) - 1);
   const maxTy = Math.min(maxTile - 1, Math.floor((topLeftY + height) / 256) + 1);
-  const stylePath = settings.theme === "light" ? "rastertiles/voyager" : "dark_all";
-  const hosts = ["a", "b", "c", "d"];
+  const stylePath = settings.theme === "light" ? "light" : "dark";
+  const themeParam = stylePath === "dark" ? "&theme=dark" : "";
   const visibleKeys = new Set();
 
   for (let ty = minTy; ty <= maxTy; ty++) {
@@ -880,8 +884,8 @@ function renderLiveMap() {
         img.draggable = false;
         img.decoding = "async";
         img.addEventListener("load", function () { this.classList.add("loaded"); });
-        const host = hosts[(wrapTx + ty) % hosts.length];
-        img.src = "https://" + host + ".basemaps.cartocdn.com/" + stylePath + "/" + z + "/" + wrapTx + "/" + ty + ".png";
+        img.src = "https://core-renderer-tiles.maps.yandex.net/tiles?l=map&lang=uz_UZ&scale=1"
+          + "&x=" + wrapTx + "&y=" + ty + "&z=" + z + themeParam;
         container.appendChild(img);
         liveMap.tiles.set(key, img);
       }
@@ -911,7 +915,7 @@ function updateNativeMapOverlays() {
   const turnBtn = byId("map-turn-btn");
   const destBtn = byId("map-dest-btn");
   const credit = byId("map-credit");
-  if (credit) credit.textContent = "Jonli xarita · © OSM · CARTO";
+  if (credit) credit.textContent = "Jonli xarita · © Yandex";
   if (destBtn) {
     destBtn.removeAttribute("data-dialog");
     destBtn.dataset.service = "map";
@@ -1085,6 +1089,9 @@ function sendMediaControl(action, seekMs) {
   const ok = nativeLauncher.mediaControl(action, seekMs || 0);
   setTimeout(() => { lastMediaSnapshot = null; refreshNativeMedia(); }, 250);
   setTimeout(() => { lastMediaSnapshot = null; refreshNativeMedia(); }, 750);
+  // Background start of a closed player takes a few seconds.
+  setTimeout(() => { lastMediaSnapshot = null; refreshNativeMedia(); }, 2500);
+  setTimeout(() => { lastMediaSnapshot = null; refreshNativeMedia(); }, 5000);
   return ok;
 }
 
