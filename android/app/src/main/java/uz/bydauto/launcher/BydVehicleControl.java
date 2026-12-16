@@ -8,15 +8,16 @@ import java.util.Locale;
 import java.util.function.Supplier;
 
 /**
- * Park-guarded vehicle setting controls (Stage 5) with readback confirmation.
+ * Vehicle setting controls (regeneration, EV charge limit) with readback confirmation.
  *
- * <p>Every write enforces a live, fail-closed {@code gear == P && speed <= 0.5 km/h} check
- * in Java before touching the BYD SDK, regardless of UI button state.
+ * <p>Owner decision (2026-12-05, plan Q-4): these controls work in every gear, like the
+ * factory screen. Safety comes from at-most-once writes ({@link BydSdk.Device#write}),
+ * range-checked arguments ({@link BydSdkPolicy}) and readback confirmation.
  */
 final class BydVehicleControl {
-    private static final int GEAR_PARK = 1;
-    private static final double MAX_PARK_SPEED_KMH = 0.5;
     private static final Class<?>[] ONE_INT = {int.class};
+    private static final int READBACK_ATTEMPTS = 12;
+    private static final long READBACK_INTERVAL_MS = 250L;
 
     record RegenCodes(int standardCode, int highCode, boolean resolvedFromSdk) {
         String decode(int raw) {
@@ -35,20 +36,6 @@ final class BydVehicleControl {
 
     BydVehicleControl(Context context) {
         this.sdk = BydSdk.get(context);
-    }
-
-    static boolean isParkState(Integer gearCode, Double speedKmh) {
-        if (gearCode == null || gearCode != GEAR_PARK) return false;
-        if (speedKmh == null || !Double.isFinite(speedKmh)) return false;
-        return speedKmh >= 0.0 && speedKmh <= MAX_PARK_SPEED_KMH;
-    }
-
-    boolean isSafelyParked() {
-        BydSdk.Device gearbox = sdk.device(BydSdkProbe.GEARBOX, BydSdkProbe.GEARBOX_GET);
-        BydSdk.Device speedDev = sdk.device(BydSdkProbe.SPEED, BydSdkProbe.SPEED_GET);
-        Reading gear = readInt(gearbox.call("getGearboxAutoModeType"), 1, 6);
-        Double speed = readDouble(speedDev.call("getCurrentSpeed"), 0.0, 260.0);
-        return isParkState(gear.value(), speed);
     }
 
     /**
@@ -91,9 +78,6 @@ final class BydVehicleControl {
         if (!"standard".equals(mode) && !"high".equals(mode)) {
             return BydClimate.CommandResult.FAILED;
         }
-        if (!isSafelyParked()) {
-            return BydClimate.CommandResult.PARK_REQUIRED;
-        }
 
         BydSdk.Device setting = sdk.device(BydClimate.SETTING, BydClimate.SETTING_GET);
         Reading current = readEnergyFeedback(setting);
@@ -115,9 +99,6 @@ final class BydVehicleControl {
         if (pct != 80 && pct != 90 && pct != 100) {
             return BydClimate.CommandResult.FAILED;
         }
-        if (!isSafelyParked()) {
-            return BydClimate.CommandResult.PARK_REQUIRED;
-        }
 
         BydSdk.Device charging = sdk.device(BydSdkProbe.CHARGING, BydSdkProbe.CHARGING_GET);
         Reading current = readChargeStopCapacity(charging);
@@ -126,11 +107,14 @@ final class BydVehicleControl {
         if (current.value() == pct) return BydClimate.CommandResult.CONFIRMED;
 
         // If the trim exposes a master switch, enable it for caps < 100% and disable at 100%.
-        Reading sw = readInt(charging.call("getChargeStopSwitchState"), 0, 1);
+        // The capacity is written only after the switch change is confirmed.
+        Reading sw = readSwitch(charging);
         if (sw.value() != null) {
             int wantSwitch = pct < 100 ? 1 : 0;
             if (sw.value() != wantSwitch) {
-                charging.write("setChargeStopSwitchState", ONE_INT, wantSwitch);
+                BydSdk.Reply switchWrite = charging.write("setChargeStopSwitchState", ONE_INT, wantSwitch);
+                BydClimate.CommandResult switched = confirm(switchWrite, () -> readSwitch(charging), wantSwitch);
+                if (switched != BydClimate.CommandResult.CONFIRMED) return switched;
             }
         }
 
@@ -140,6 +124,10 @@ final class BydVehicleControl {
 
     private static Reading readEnergyFeedback(BydSdk.Device setting) {
         return readInt(setting.call("getEnergyFeedback"), 1, 4);
+    }
+
+    private static Reading readSwitch(BydSdk.Device charging) {
+        return readInt(charging.call("getChargeStopSwitchState"), 0, 1);
     }
 
     private static Reading readChargeStopCapacity(BydSdk.Device charging) {
@@ -157,13 +145,6 @@ final class BydVehicleControl {
         return new Reading((int) value, BydSdk.State.OK);
     }
 
-    private static Double readDouble(BydSdk.Reply reply, double min, double max) {
-        if (reply == null || !reply.isOk()) return null;
-        double value = reply.asDouble();
-        if (!Double.isFinite(value) || value < min || value > max) return null;
-        return value;
-    }
-
     private static BydClimate.CommandResult unavailable(BydSdk.State state) {
         return state == BydSdk.State.DENIED
                 ? BydClimate.CommandResult.DENIED
@@ -173,7 +154,9 @@ final class BydVehicleControl {
     private static BydClimate.CommandResult confirm(BydSdk.Reply write,
                                                     Supplier<Reading> readback, int target) {
         switch (write.state()) {
-            case DENIED, SDK_MISSING, METHOD_MISSING, NO_DATA -> { return unavailable(write.state()); }
+            case DENIED, SDK_MISSING, METHOD_MISSING, NO_DATA, NOT_SENT -> {
+                return unavailable(write.state());
+            }
             case OK -> {
                 double code = write.asDouble();
                 if (write.value() != null && code != 0 && code != 2) {
@@ -182,14 +165,14 @@ final class BydVehicleControl {
             }
             case ERROR, OUTCOME_UNKNOWN -> { }
         }
-        for (int attempt = 0; attempt < 5; attempt++) {
+        for (int attempt = 0; attempt < READBACK_ATTEMPTS; attempt++) {
             Reading actual = readback.get();
             if (actual.value() != null && actual.value() == target) {
                 return BydClimate.CommandResult.CONFIRMED;
             }
-            if (attempt == 4) break;
+            if (attempt == READBACK_ATTEMPTS - 1) break;
             try {
-                Thread.sleep(250);
+                Thread.sleep(READBACK_INTERVAL_MS);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 break;

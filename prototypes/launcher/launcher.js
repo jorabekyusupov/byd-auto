@@ -145,13 +145,16 @@ let lastClimateSnapshot;
 let vehiclePending = false;
 let vehicleFeedback = "";
 let vehicleFeedbackTimer;
+let climateWatchdog;
+let vehicleWatchdog;
+// Java answers every command; this only unlocks the UI if that answer never arrives.
+const COMMAND_WATCHDOG_MS = 20000;
 const seatNames = { driver: "Haydovchi", passenger: "Yo‘lovchi" };
 const seatModeNames = { heat: "isitish", cool: "shamollatish" };
 const climateReadStatus = { loading: "O‘qilmoqda…", unavailable: "Ulanmagan", denied: "Ruxsat yo‘q" };
 const climateErrors = {
-  PARK_REQUIRED: "Faqat P (Park) holatida",
   DENIED: "Ruxsat yo‘q", UNAVAILABLE: "Mavjud emas", FAILED: "Bajarilmadi",
-  UNCONFIRMED: "Tasdiqlanmadi", CANCELLED: "Bekor qilindi",
+  UNCONFIRMED: "Tasdiqlanmadi", CANCELLED: "Bekor qilindi", TIMEOUT: "Javob kelmadi",
 };
 const temperatureButtons = document.querySelectorAll("[data-temperature]");
 const seatButtons = document.querySelectorAll("[data-seat-mode]");
@@ -190,7 +193,7 @@ function currentMapApp() {
 
 function applyPreferences() {
   document.documentElement.dataset.theme = settings.theme;
-  document.querySelector('meta[name="theme-color"]').content = settings.theme === "dark" ? "#0e1419" : "#edf1ef";
+  document.querySelector('meta[name="theme-color"]').content = settings.theme === "dark" ? "#10131c" : "#e6eaf1";
   byId("map-provider-label").textContent = currentMapApp() + "’ni ochish";
   byId("apps-map-label").textContent = currentMapApp();
   for (const input of document.querySelectorAll(".segmented input")) {
@@ -204,6 +207,16 @@ function applyPreferences() {
 
 function announce(message) {
   byId("announcement").textContent = message;
+}
+
+// One failing bridge read must not stop the rest of the launcher (or later polls).
+function runGuarded(label, action) {
+  try {
+    return action();
+  } catch (error) {
+    if (window.console) console.error("[launcher] " + label + " failed", error);
+    return undefined;
+  }
 }
 
 function renderClimate() {
@@ -324,7 +337,7 @@ function renderNativeVehicleStatus() {
   const gearBtn = byId("gear-indicator");
   const s = nativeStatus;
 
-  // Show clean live body + Park-guarded control panel instead of unwired browser demo controls
+  // Show clean live body + live control panel instead of unwired browser demo controls
   const demoControls = byId("vehicle-controls-demo");
   const livePanel = byId("vehicle-live-panel");
   if (demoControls) demoControls.hidden = true;
@@ -332,11 +345,11 @@ function renderNativeVehicleStatus() {
   const rightTitle = byId("vehicle-right-title");
   if (rightTitle) rightTitle.textContent = "Kuzov va haydash holati";
 
-  // Gear indicator & strict Park guard state
+  // Gear indicator. Owner decision (2026-12-05): live controls work in every gear.
   const gear = s && s.gear ? s.gear : null;
   const speedKmh = s && typeof s.speedKmh === "number" ? s.speedKmh : null;
-  const inPark = gear === "P" && (speedKmh === null || speedKmh <= 0.5);
   gearBtn.disabled = true;
+  byId("park-lock-banner").hidden = true;
   if (gear) {
     gearBtn.hidden = false;
     gearBtn.textContent = gear;
@@ -344,11 +357,8 @@ function renderNativeVehicleStatus() {
     const gLabel = gearNames[gear] || gear;
     gearBtn.title = "Vites holati: " + gLabel;
     gearBtn.setAttribute("aria-label", "Vites holati: " + gLabel);
-    byId("park-lock-banner").hidden = inPark;
-    byId("park-gear-name").textContent = gear;
   } else {
     gearBtn.hidden = true;
-    byId("park-lock-banner").hidden = true;
   }
 
   // Topbar environment pill (live outside temp + PM2.5 when available)
@@ -423,23 +433,23 @@ function renderNativeVehicleStatus() {
 
   const regenWritable = Boolean(s && s.regenWritable && typeof nativeLauncher.setVehicleRegen === "function");
   for (const btn of document.querySelectorAll("[data-regen]")) {
-    btn.disabled = vehiclePending || !inPark || !regenWritable;
+    btn.disabled = vehiclePending || !regenWritable;
     btn.setAttribute("aria-pressed", String(Boolean(s && s.regen && btn.dataset.regen === s.regen)));
   }
   const regenLegend = byId("regen-legend");
   if (regenLegend) {
-    regenLegend.textContent = inPark ? "Rekuperatsiya darajasi (Park)" : "Rekuperatsiya (faqat Park)";
+    regenLegend.textContent = "Rekuperatsiya darajasi";
   }
 
   const chargeLimitSupported = Boolean(s && s.chargeLimitSupported && typeof nativeLauncher.setVehicleChargeLimit === "function");
   for (const btn of document.querySelectorAll("[data-charge-limit]")) {
-    btn.disabled = vehiclePending || !inPark || !chargeLimitSupported;
+    btn.disabled = vehiclePending || !chargeLimitSupported;
     btn.setAttribute("aria-pressed", String(Boolean(s && Number.isInteger(s.chargeLimitPct) && Number(btn.dataset.chargeLimit) === s.chargeLimitPct)));
   }
   const chargeLimitLegend = byId("charge-limit-legend");
   if (chargeLimitLegend) {
     chargeLimitLegend.textContent = chargeLimitSupported
-      ? (inPark ? "Zaryad chegarasi (Park)" : "Zaryad chegarasi (faqat Park)")
+      ? "Zaryad chegarasi"
       : "Zaryad chegarasi (ushbu modelda mavjud emas)";
   }
 
@@ -525,9 +535,7 @@ function renderNativeVehicleStatus() {
   if (byId("vehicle-control-feedback")) {
     byId("vehicle-control-feedback").textContent = vehicleFeedback
       ? "Sozlama holati: " + vehicleFeedback + "."
-      : (inPark
-        ? "Kuzov datchiklari jonli o‘qilmoqda. Rekuperatsiyani shu yerdan o‘zgartirishingiz mumkin."
-        : "Harakat holatida: rekuperatsiya faqat P (Park) holatida o‘zgartiriladi.");
+      : "Kuzov datchiklari jonli o‘qilmoqda. Rekuperatsiya va zaryad chegarasini shu yerdan o‘zgartirishingiz mumkin.";
   }
 
   // Sensor tiles (live 12V, PM2.5, outside temp, key battery when available)
@@ -577,7 +585,7 @@ function renderNativeVehicleStatus() {
   else vehicleTrigger.removeAttribute("data-alert");
 
   byId("vehicle-source-info").textContent = s && s.status === "ready"
-    ? "BYD SDK jonli sensorlar va Park-himoyalangan rekuperatsiya boshqaruvi faol."
+    ? "BYD SDK jonli sensorlar va rekuperatsiya boshqaruvi faol."
     : "BYD SDK sensorlari o‘qilmoqda…";
   renderClimateDialog();
 }
@@ -743,6 +751,10 @@ function renderVehicleSdk() {
 }
 
 function refreshClimate() {
+  return runGuarded("climate", refreshClimateNow);
+}
+
+function refreshClimateNow() {
   const snapshot = nativeLauncher.vehicleClimate();
   if (snapshot === lastClimateSnapshot) return;
   const packet = JSON.parse(snapshot);
@@ -784,10 +796,14 @@ function sendClimateCommand(send) {
   climateFeedback = "";
   climatePending = true;
   renderClimate();
+  clearTimeout(climateWatchdog);
+  climateWatchdog = setTimeout(() => window.finishClimateCommand("TIMEOUT"), COMMAND_WATCHDOG_MS);
   send();
 }
 
 window.finishClimateCommand = (result) => {
+  clearTimeout(climateWatchdog);
+  clearTimeout(climateFeedbackTimer);
   climatePending = false;
   refreshClimate();
   climateFeedback = climateErrors[result] || "";
@@ -807,10 +823,14 @@ function sendVehicleCommand(send) {
   vehicleFeedback = "";
   vehiclePending = true;
   renderVehicleSdk();
+  clearTimeout(vehicleWatchdog);
+  vehicleWatchdog = setTimeout(() => window.finishVehicleCommand("TIMEOUT"), COMMAND_WATCHDOG_MS);
   send();
 }
 
 window.finishVehicleCommand = (result) => {
+  clearTimeout(vehicleWatchdog);
+  clearTimeout(vehicleFeedbackTimer);
   vehiclePending = false;
   if (nativeVehicleStatus) refreshVehicleStatus();
   vehicleFeedback = climateErrors[result] || "";
@@ -2005,6 +2025,10 @@ if (nativeLauncher && typeof nativeLauncher.vehicleTelemetry === "function") {
   fullCharge.textContent = "—";
 
   function refreshVehicleTelemetry() {
+    return runGuarded("telemetry", refreshVehicleTelemetryNow);
+  }
+
+  function refreshVehicleTelemetryNow() {
     const now = new Date();
     const clock = byId("sample-clock");
     clock.textContent = clockFormatter.format(now);

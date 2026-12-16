@@ -61,7 +61,7 @@ public final class MainActivity extends Activity {
             WebView.setWebContentsDebuggingEnabled(true);
         }
         page = new WebView(this);
-        page.setBackgroundColor(0xff0e1318);
+        page.setBackgroundColor(0xff10131c);
         page.setWebViewClient(new LauncherAssets(getAssets()));
         WebSettings settings = page.getSettings();
         settings.setJavaScriptEnabled(true);

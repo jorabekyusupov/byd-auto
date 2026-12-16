@@ -50,10 +50,14 @@ final class LoopbackAdb {
     private static final byte[] DIAGNOSTIC = nulTerminated("shell:id -u; getprop ro.product.device; "
             + "getprop apps.setting.product.outswver; service check autoservice");
 
-    enum Status { CONNECTED, OFFLINE, APPROVAL_REQUIRED, AUTH_DISABLED, FAILED }
+    enum Status { CONNECTED, OFFLINE, APPROVAL_REQUIRED, FAILED }
 
-    record Result(Status status, String details) {
-        Result(Status status) { this(status, ""); }
+    /**
+     * {@code keyChecked} is false when adbd accepted the connection without asking for a
+     * key: then every app on the device can open a UID 2000 shell on port 5555.
+     */
+    record Result(Status status, String details, boolean keyChecked) {
+        Result(Status status) { this(status, "", true); }
     }
 
     private record Packet(int command, int arg0, int arg1, byte[] payload) {
@@ -92,8 +96,8 @@ final class LoopbackAdb {
             DataInputStream reader = new DataInputStream(socket.getInputStream());
             DataOutputStream writer = new DataOutputStream(socket.getOutputStream());
             try {
-                handshake(reader, writer, socket);
-                return new Result(Status.CONNECTED, readStream(reader, writer, command));
+                boolean keyChecked = handshake(reader, writer, socket);
+                return new Result(Status.CONNECTED, readStream(reader, writer, command), keyChecked);
             } catch (AdbStatusException status) {
                 return new Result(status.status);
             }
@@ -103,11 +107,12 @@ final class LoopbackAdb {
         }
     }
 
-    private static void handshake(DataInputStream reader, DataOutputStream writer, Socket socket)
+    /** Returns whether adbd asked for (and accepted) the launcher key. */
+    private static boolean handshake(DataInputStream reader, DataOutputStream writer, Socket socket)
             throws IOException, GeneralSecurityException, AdbStatusException {
         send(writer, CNXN, LEGACY_VERSION, MAX_PAYLOAD, nulTerminated("host::"));
         Packet reply = receive(reader);
-        if (reply.command == CNXN) return;
+        if (reply.command == CNXN) return false;
         if (!reply.isToken()) throw new AdbStatusException(Status.FAILED);
 
         KeyStore.PrivateKeyEntry identity = identity();
@@ -130,6 +135,7 @@ final class LoopbackAdb {
             socket.setSoTimeout(3000);
         }
         if (reply.command != CNXN) throw new AdbStatusException(Status.FAILED);
+        return true;
     }
 
     private static String readStream(DataInputStream reader, DataOutputStream writer, byte[] command)

@@ -7,6 +7,7 @@ import org.json.JSONObject;
 import java.lang.reflect.Field;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.IntPredicate;
 import java.util.function.Supplier;
 
@@ -18,7 +19,6 @@ final class BydClimate {
     private static final int DRIVER = 1;
     private static final int PASSENGER = 2;
     private static final int TOUCH_CONTROL = 0;
-    private static final int VOICE_CONTROL = 1;
     private static final int AC_DEVICE_TYPE = 1000;
     private static final int FALLBACK_AC_WIND_LEVEL_SET = 0x1DE0000C;
     private static final int FALLBACK_AC_CYCLE_MODE_SET = 501219355;
@@ -28,8 +28,12 @@ final class BydClimate {
     private static final Class<?>[] TWO_INTS = {int.class, int.class};
     private static final Class<?>[] THREE_INTS = {int.class, int.class, int.class};
     private static final Class<?>[] FOUR_INTS = {int.class, int.class, int.class, int.class};
+    /** 3 s readback window: some ECUs apply climate changes after more than a second. */
+    private static final int READBACK_ATTEMPTS = 12;
+    private static final long READBACK_INTERVAL_MS = 250L;
+    private static volatile Set<Integer> genericSetFeatureIds;
 
-    enum CommandResult { CONFIRMED, PARK_REQUIRED, DENIED, UNAVAILABLE, FAILED, UNCONFIRMED, CANCELLED }
+    enum CommandResult { CONFIRMED, DENIED, UNAVAILABLE, FAILED, UNCONFIRMED, CANCELLED }
 
     enum TemperatureUnit {
         CELSIUS("°C", 17, 33), FAHRENHEIT("°F", 64, 91);
@@ -242,12 +246,11 @@ final class BydClimate {
         if (current.value() == level) return CommandResult.CONFIRMED;
 
         BydSdk.Reply reply = ac.write("setAcWindLevel", TWO_INTS, TOUCH_CONTROL, level);
-        CommandResult result = confirm(reply, () -> windLevel(ac), level);
-        if (result == CommandResult.CONFIRMED || result == CommandResult.DENIED) return result;
-
-        int featureId = resolveAcFeatureId("AC_WIND_LEVEL_SET", FALLBACK_AC_WIND_LEVEL_SET);
-        BydSdk.Reply fallback = ac.write("set", THREE_INTS, AC_DEVICE_TYPE, featureId, level);
-        return confirm(fallback, () -> windLevel(ac), level);
+        if (methodAbsent(reply)) {
+            int featureId = resolveAcFeatureId("AC_WIND_LEVEL_SET", FALLBACK_AC_WIND_LEVEL_SET);
+            reply = ac.write("set", THREE_INTS, AC_DEVICE_TYPE, featureId, level);
+        }
+        return confirm(reply, () -> windLevel(ac), level);
     }
 
     CommandResult setWindMode(String mode) {
@@ -275,12 +278,11 @@ final class BydClimate {
         if (current.value() == target) return CommandResult.CONFIRMED;
 
         BydSdk.Reply reply = ac.write("setAcCycleMode", TWO_INTS, TOUCH_CONTROL, target);
-        CommandResult result = confirm(reply, () -> cycleMode(ac), target);
-        if (result == CommandResult.CONFIRMED || result == CommandResult.DENIED) return result;
-
-        int featureId = resolveAcFeatureId("AC_CYCLE_MODE_SET", FALLBACK_AC_CYCLE_MODE_SET);
-        BydSdk.Reply fallback = ac.write("set", THREE_INTS, AC_DEVICE_TYPE, featureId, target);
-        return confirm(fallback, () -> cycleMode(ac), target);
+        if (methodAbsent(reply)) {
+            int featureId = resolveAcFeatureId("AC_CYCLE_MODE_SET", FALLBACK_AC_CYCLE_MODE_SET);
+            reply = ac.write("set", THREE_INTS, AC_DEVICE_TYPE, featureId, target);
+        }
+        return confirm(reply, () -> cycleMode(ac), target);
     }
 
     CommandResult setDefrost(int area, boolean on) {
@@ -297,19 +299,13 @@ final class BydClimate {
         if (current.value() == target) return CommandResult.CONFIRMED;
 
         BydSdk.Reply reply = ac.write("setAcDefrostState", THREE_INTS, TOUCH_CONTROL, area, target);
-        CommandResult result = confirm(reply, () -> defrost(ac, area), target);
-        if (result == CommandResult.CONFIRMED || result == CommandResult.DENIED) return result;
-
-        int featureId = area == 1
-                ? resolveAcFeatureId("AC_DEFROST_FRONT_SET", FALLBACK_AC_DEFROST_FRONT_SET)
-                : resolveAcFeatureId("AC_DEFROST_REAR_SET", FALLBACK_AC_DEFROST_REAR_SET);
-        BydSdk.Reply fallback = ac.write("set", THREE_INTS, AC_DEVICE_TYPE, featureId, target);
-        result = confirm(fallback, () -> defrost(ac, area), target);
-        if (result == CommandResult.CONFIRMED || result == CommandResult.DENIED) return result;
-
-        // Some BYD trims use toggle encoding (2) on the generic feature-id path.
-        BydSdk.Reply toggleFallback = ac.write("set", THREE_INTS, AC_DEVICE_TYPE, featureId, 2);
-        return confirm(toggleFallback, () -> defrost(ac, area), target);
+        if (methodAbsent(reply)) {
+            int featureId = area == 1
+                    ? resolveAcFeatureId("AC_DEFROST_FRONT_SET", FALLBACK_AC_DEFROST_FRONT_SET)
+                    : resolveAcFeatureId("AC_DEFROST_REAR_SET", FALLBACK_AC_DEFROST_REAR_SET);
+            reply = ac.write("set", THREE_INTS, AC_DEVICE_TYPE, featureId, target);
+        }
+        return confirm(reply, () -> defrost(ac, area), target);
     }
 
     CommandResult setSync(boolean synced) {
@@ -325,11 +321,29 @@ final class BydClimate {
         if (current.value() == target) return CommandResult.CONFIRMED;
 
         BydSdk.Reply reply = ac.write("setAcTemperatureControlMode", TWO_INTS, TOUCH_CONTROL, target);
-        CommandResult result = confirm(reply, () -> syncMode(ac), target);
-        if (result == CommandResult.CONFIRMED || result == CommandResult.DENIED) return result;
+        return confirm(reply, () -> syncMode(ac), target);
+    }
 
-        BydSdk.Reply fallback = ac.write("setAcTemperatureControlMode", TWO_INTS, VOICE_CONTROL, target);
-        return confirm(fallback, () -> syncMode(ac), target);
+    /**
+     * The generic {@code set(1000, featureId, value)} path is used only when the named
+     * setter does not exist on this firmware. A setter that exists but did not confirm may
+     * still apply late, so it is never followed by a second write.
+     */
+    static boolean methodAbsent(BydSdk.Reply reply) {
+        return reply.state() == BydSdk.State.METHOD_MISSING;
+    }
+
+    /** Feature ids the generic AC setter may target (see {@link BydSdkPolicy}). */
+    static Set<Integer> genericSetFeatureIds() {
+        Set<Integer> ids = genericSetFeatureIds;
+        if (ids != null) return ids;
+        ids = Set.of(
+                resolveAcFeatureId("AC_WIND_LEVEL_SET", FALLBACK_AC_WIND_LEVEL_SET),
+                resolveAcFeatureId("AC_CYCLE_MODE_SET", FALLBACK_AC_CYCLE_MODE_SET),
+                resolveAcFeatureId("AC_DEFROST_FRONT_SET", FALLBACK_AC_DEFROST_FRONT_SET),
+                resolveAcFeatureId("AC_DEFROST_REAR_SET", FALLBACK_AC_DEFROST_REAR_SET));
+        genericSetFeatureIds = ids;
+        return ids;
     }
 
     static int resolveAcFeatureId(String fieldName, int fallback) {
@@ -428,7 +442,9 @@ final class BydClimate {
     private static CommandResult confirmMatch(BydSdk.Reply write, Supplier<Reading> readback,
                                               IntPredicate matches) {
         switch (write.state()) {
-            case DENIED, SDK_MISSING, METHOD_MISSING, NO_DATA -> { return unavailable(write.state()); }
+            case DENIED, SDK_MISSING, METHOD_MISSING, NO_DATA, NOT_SENT -> {
+                return unavailable(write.state());
+            }
             case OK -> {
                 // An SDK command can report success before the vehicle changes state.
                 // The timeout code (2) also leaves the outcome uncertain.
@@ -438,12 +454,12 @@ final class BydClimate {
             case ERROR, OUTCOME_UNKNOWN -> { }
         }
 
-        for (int attempt = 0; attempt < 5; attempt++) {
+        for (int attempt = 0; attempt < READBACK_ATTEMPTS; attempt++) {
             Reading actual = readback.get();
             if (actual.value() != null && matches.test(actual.value())) return CommandResult.CONFIRMED;
-            if (attempt == 4) break;
+            if (attempt == READBACK_ATTEMPTS - 1) break;
             try {
-                Thread.sleep(250);
+                Thread.sleep(READBACK_INTERVAL_MS);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 break;

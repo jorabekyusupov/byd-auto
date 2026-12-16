@@ -61,8 +61,8 @@ android {
         applicationId 'uz.bydauto.launcher'
         minSdk 29
         targetSdk 34
-        versionCode 16
-        versionName '0.4.2'
+        versionCode 17
+        versionName '0.4.3'
     }
 
     sourceSets.main.assets.srcDir(launcherAssets)
@@ -70,6 +70,16 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+    testOptions {
+        // android.jar stubs (Log, SystemClock) return defaults in pure JVM tests.
+        unitTests.returnDefaultValues = true
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    // Real org.json implementation; the android.jar stub returns nulls in JVM tests.
+    testImplementation 'org.json:json:20240303'
 }
 
 tasks.named('preBuild') {

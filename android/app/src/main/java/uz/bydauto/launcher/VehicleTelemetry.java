@@ -4,19 +4,23 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.Log;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 final class VehicleTelemetry {
     private static final long POLL_MS = 5_000;
     private static final long KEEP_LAST_MS = 10 * 60_000;
+    private static final String TAG = "VehicleTelemetry";
     private static final String CLIMATE_LOADING = "{\"status\":\"loading\"}";
+    private static final String STATUS_LOADING = "{\"status\":\"loading\"}";
     private static final String[] METRICS = {
         "socPct", "estimatedRangeKm", "remainingEnergyKwh", "estimatedCapacityKwh",
         "nominalCapacityKwh", "estimatedSohPct", "oemSohPct", "oemCapacityKwh",
@@ -127,9 +131,10 @@ final class VehicleTelemetry {
         climateCommandPending = true;
         int request = generation;
         worker.execute(() -> {
-            BydClimate.CommandResult result = request == generation
-                    ? command.apply(climate) : BydClimate.CommandResult.CANCELLED;
-            String current = request == generation ? climate.snapshot() : CLIMATE_LOADING;
+            BydClimate.CommandResult result = runCommand(() -> request == generation
+                    ? command.apply(climate) : BydClimate.CommandResult.CANCELLED);
+            String current = request == generation ? safeSnapshot(climate::snapshot, CLIMATE_LOADING)
+                    : CLIMATE_LOADING;
             main.post(() -> {
                 climateCommandPending = false;
                 if (worker.isShutdown()) return;
@@ -148,9 +153,10 @@ final class VehicleTelemetry {
         vehicleCommandPending = true;
         int request = generation;
         worker.execute(() -> {
-            BydClimate.CommandResult result = request == generation
-                    ? command.apply(vehicleControl) : BydClimate.CommandResult.CANCELLED;
-            String current = request == generation ? vehicleStatus.snapshot() : "{\"status\":\"loading\"}";
+            BydClimate.CommandResult result = runCommand(() -> request == generation
+                    ? command.apply(vehicleControl) : BydClimate.CommandResult.CANCELLED);
+            String current = request == generation
+                    ? safeSnapshot(vehicleStatus::snapshot, STATUS_LOADING) : STATUS_LOADING;
             main.post(() -> {
                 vehicleCommandPending = false;
                 if (worker.isShutdown()) return;
@@ -160,27 +166,62 @@ final class VehicleTelemetry {
         });
     }
 
+    /**
+     * A command that throws must still complete: otherwise the pending flag stays set
+     * and every later command is CANCELLED until the launcher restarts.
+     */
+    private static BydClimate.CommandResult runCommand(Supplier<BydClimate.CommandResult> command) {
+        try {
+            BydClimate.CommandResult result = command.get();
+            return result != null ? result : BydClimate.CommandResult.FAILED;
+        } catch (RuntimeException | LinkageError failure) {
+            Log.w(TAG, "vehicle command failed", failure);
+            return BydClimate.CommandResult.FAILED;
+        }
+    }
+
+    private static String safeSnapshot(Supplier<String> snapshot, String fallback) {
+        try {
+            String value = snapshot.get();
+            return value != null ? value : fallback;
+        } catch (RuntimeException | LinkageError failure) {
+            Log.w(TAG, "snapshot failed", failure);
+            return fallback;
+        }
+    }
+
     private void pollSources() {
         if (!visible || polling) return;
         polling = true;
         int request = generation;
         worker.execute(() -> {
-            BydTelemetry.Result bydResult = byd.read();
-            String currentClimate = request == generation ? climate.snapshot() : CLIMATE_LOADING;
-            String currentStatus = request == generation ? vehicleStatus.snapshot() : "{\"status\":\"loading\"}";
-            if (request == generation) {
-                observeTrips(bydResult, currentStatus);
+            BydTelemetry.Result bydResult = null;
+            String currentClimate = CLIMATE_LOADING;
+            String currentStatus = STATUS_LOADING;
+            try {
+                bydResult = byd.read();
+                if (request == generation) {
+                    currentClimate = safeSnapshot(climate::snapshot, CLIMATE_LOADING);
+                    currentStatus = safeSnapshot(vehicleStatus::snapshot, STATUS_LOADING);
+                    observeTrips(bydResult, currentStatus);
+                }
+            } catch (RuntimeException | LinkageError failure) {
+                // Keep polling: one failed sample must not stop telemetry until restart.
+                Log.w(TAG, "telemetry poll failed", failure);
             }
-            String currentTrips = tripStore.snapshotJson();
+            BydTelemetry.Result sampled = bydResult;
+            String sampledClimate = currentClimate;
+            String sampledStatus = currentStatus;
             main.post(() -> {
                 polling = false;
                 if (!visible) return;
-                if (request == generation) {
-                    lastBydResult = bydResult;
-                    tripsSnapshot = currentTrips;
-                    publish(bydResult);
-                    climateSnapshot = currentClimate;
-                    statusSnapshot = currentStatus;
+                if (request == generation && sampled != null) {
+                    lastBydResult = sampled;
+                    // Read trips on the main thread so a reset made during the poll shows at once.
+                    tripsSnapshot = tripStore.snapshotJson();
+                    publish(sampled);
+                    climateSnapshot = sampledClimate;
+                    statusSnapshot = sampledStatus;
                 }
                 main.postDelayed(poll, request == generation ? POLL_MS : 0);
             });

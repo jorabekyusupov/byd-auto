@@ -21,7 +21,7 @@
     <string name="adb_connected">ADB ulandi. Launcher kaliti qabul qilindi.</string>
     <string name="adb_offline">Mahalliy ADB xizmati javob bermadi (127.0.0.1:5555).</string>
     <string name="adb_approval_required">ADB kaliti tasdiqlanmadi. Yana tekshirib, Android oynasida ruxsat bering.</string>
-    <string name="adb_auth_disabled">ADB kalit so‘ramadi. Diagnostika uchun kalit bilan tasdiqlanadigan ADB kerak.</string>
+    <string name="adb_auth_disabled">Ogohlantirish: ADB (127.0.0.1:5555) kalit so‘ramadi. Qurilmadagi istalgan ilova shu port orqali shell (UID 2000) ochishi mumkin.</string>
     <string name="adb_failed">ADB ulanishi yoki diagnostika javobi tekshiruvi muvaffaqiyatsiz.</string>
     <string name="adb_device">Qurilma: %1$s · Firmware: %2$s</string>
     <string name="adb_uid">ADB jarayoni UID: %1$s</string>

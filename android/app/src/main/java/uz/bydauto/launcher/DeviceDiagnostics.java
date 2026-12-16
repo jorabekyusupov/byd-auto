@@ -40,10 +40,12 @@ final class DeviceDiagnostics {
             case CONNECTED -> R.string.adb_connected;
             case OFFLINE -> R.string.adb_offline;
             case APPROVAL_REQUIRED -> R.string.adb_approval_required;
-            case AUTH_DISABLED -> R.string.adb_auth_disabled;
             case FAILED -> R.string.adb_failed;
         };
         StringBuilder report = new StringBuilder(context.getString(status));
+        if (adb.status() == LoopbackAdb.Status.CONNECTED && !adb.keyChecked()) {
+            report.append('\n').append(context.getString(R.string.adb_auth_disabled));
+        }
         if (adb.status() == LoopbackAdb.Status.CONNECTED) {
             String[] fields = adb.details().replace("\r", "").split("\n", -1);
             if (fields.length >= 4) {

@@ -161,6 +161,8 @@ Panoptes’dan butunlay mustaqil `uz.bydauto.launcher` (`UID 2000 shell` daemon)
 
 ### MediaSession, Yandex ilovalari va jonli GPS xarita (`0.4.0–0.4.1`)
 - **`0.4.0` fizik sinovi (`0` JS xato, `FATAL EXCEPTION: 0`):** `LauncherNotificationListener` yoqilgach `MediaSessionManager.getActiveSessions` jonli ishladi (`permissionGranted: true`); `AppCatalog.installedApps()` DiLink’da **43 ta ilova** (shu jumladan `ru.yandex.music`, `ru.yandex.yandexnavi`, Google Maps, DiAuto; `ru.yandex.yandexmaps` o‘rnatilmagan) topdi. Barcha asosiy dialoglarda `0 px` overflow tasdiqlandi.
+- **`0.4.2` (`versionCode 16`):** CARTO plitalari «API KEY REQUIRED» qaytargani uchun jonli xarita Yandex raster plitalariga (EPSG:3395) o‘tdi; `▶` Yandex Music’ni `MediaBrowserService` orqali fonda ijroga tushiradi.
+- **`0.4.3` (`versionCode 17`):** yozish xavfsizligi (D-029, D-030) va park himoyasining olib tashlanishi (D-026). Qurilmada T-29 va T-30 kutilmoqda.
 - **`0.4.1` (`versionCode 15`, qurilmada sinov kutilmoqda):** Yandex Music yopiq bo‘lganda `▶` tugmasi ilovani avtomatik ishga tushirib ijro buyrug‘ini yuboradi (bo‘sh `com.byd.mediacenter` sessiyasi e’tiborsiz qoldiriladi); chap panelga Android `LocationManager` + CartoDB Dark/Voyager jonli GPS xarita plitalari (oflayn Toshkent vector zaxirasi va 1 bosishda `Yandex Navigator` ochish bilan) qo‘shildi.
 
 [^methods]: [DiLink 3.0 BYD framework metodlari](https://github.com/adricl/byd-tablet-decompiled/blob/63e2044/BYD_Framework_Methods.md)

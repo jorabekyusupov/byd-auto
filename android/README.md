@@ -1,13 +1,24 @@
 # BYD Launcher APK
 
-2023-yilgi Champion’dan oldingi Song Plus EV, DiLink 3.0 / Android 10 uchun. Paket `uz.bydauto.launcher`, versiya `0.2.4`, minimal API 29. Bosh ekran amaldagi HTML, CSS va assetlarni APK ichidan yuklaydi. Android Auto va BYD bosh ekrani tugmalari Android ilovalarini ochadi. Telemetriya va iqlim BYD SDK orqali ulanadi. Xarita va musiqa ko‘rinishlari namunaviy.
+2023-yilgi Champion’dan oldingi Song Plus EV, DiLink 3.0 / Android 10 uchun. Paket `uz.bydauto.launcher`, versiya `0.4.3` (`versionCode 17`), minimal API 29. Bosh ekran amaldagi HTML, CSS va assetlarni APK ichidan yuklaydi. Android Auto va BYD bosh ekrani tugmalari Android ilovalarini ochadi. Telemetriya, iqlim, rekuperatsiya va zaryad chegarasi BYD SDK orqali ulanadi. Chap panelda `LocationManager` GPS va Yandex plitalari bilan jonli xarita, o‘ngda Yandex Music `MediaSession` kartasi bor.
 
 ## Qurish va o‘rnatish
 
-JDK 17, Android SDK Platform 35, Build Tools 35.0.0 va Platform Tools kerak. `JAVA_HOME` JDK’ga, `ANDROID_HOME` SDK’ga yo‘naltiriladi. Repo ildizidan ishga tushiring:
+JDK 17, Android SDK Platform 35, Build Tools 35.0.0 va Platform Tools kerak. `JAVA_HOME` JDK’ga, `ANDROID_HOME` SDK’ga yo‘naltiriladi. macOS’da Homebrew bilan:
 
 ```sh
-./android/gradlew -p android :app:assembleDebug :app:lintDebug
+brew install openjdk@17
+brew install --cask android-commandlinetools
+export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
+export ANDROID_HOME=/opt/homebrew/share/android-commandlinetools
+"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses
+"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+```
+
+Repo ildizidan yig‘ish, lint va JVM unit testlari:
+
+```sh
+./android/gradlew -p android :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
@@ -37,7 +48,17 @@ Barcha BYD SDK qurilmalari `BydSdk.get(context).device(klass, ruxsat)` orqali ol
 
 `BydSdk` SDK’ga beriladigan `Context`ni o‘raydi va faqat `android.permission.BYD*` tekshiruvlarini `GRANTED` deb ko‘rsatadi. Boshqa Android ruxsatlari odatdagidek tekshiriladi. Bu SDK’ning Java qatlamidagi tekshiruvga ta’sir qiladi; Android UID/Binder darajasidagi tekshiruvni o‘zgartirmaydi. Shu sababli ba’zi signature-protected yozuvlar baribir rad etilishi mumkin.
 
-Har bir chaqiruv ilova jarayonida boshlanadi. SDK qurilmasi yoki metodi bu jarayonda mavjud bo‘lmasa yoki ruxsat rad etilsa, `BydSdk` loopback ADB orqali `UID 2000` dagi `BydSdkDaemon`ni sinaydi. Aloqa yo‘qolsa, o‘qish bir marta takrorlanishi mumkin. Yuborilgan yozish buyrug‘ining javobi yo‘qolsa, natija `OUTCOME_UNKNOWN` bo‘ladi. Daemon jurnali `/data/local/tmp/byd_sdk_daemon.log` manzilida.
+Har bir chaqiruv ilova jarayonida boshlanadi. SDK qurilmasi yoki metodi bu jarayonda mavjud bo‘lmasa yoki ruxsat rad etilsa, `BydSdk` loopback ADB orqali `UID 2000` dagi `BydSdkDaemon`ni sinaydi. O‘qish xato bersa, boshqa transport orqali qayta o‘qilishi mumkin. Daemon jurnali `/data/local/tmp/byd_sdk_daemon.log` manzilida.
+
+### Yozish buyruqlari (D-029)
+
+Yozuv HAL’ga **ko‘pi bilan bir marta** yetadi. Boshqa transportga faqat birinchi transport buyruqni aniq bajarmagan holatda o‘tiladi: `SDK_MISSING`, `METHOD_MISSING`, `DENIED` yoki `NOT_SENT` (daemon navbati band edi yoki so‘rov socket’ga yozilmadi). Boshqa har qanday xato, javobi yo‘qolgan so‘rov yoki 4 soniyalik HAL timeout `OUTCOME_UNKNOWN` bo‘ladi va qayta yuborilmaydi. Iqlimdagi umumiy `set(1000, featureId, qiymat)` yo‘li faqat asosiy setter shu firmware’da umuman bo‘lmaganda (`METHOD_MISSING`) ishlatiladi. Natija 3 soniya davomida qayta o‘qib tasdiqlanadi.
+
+### Daemon xavfsizligi (D-030)
+
+- **Autentifikatsiya.** Daemon va ilova bir-birini HMAC-SHA256 challenge-response orqali tasdiqlaydi (`BydSdkWire.proof`). Har bir ilova jarayoni uchun tasodifiy token yaratiladi va u socket orqali hech qachon yuborilmaydi. Portni Launcher’dan oldin egallagan jarayon na tokenni oladi, na soxta javob bera oladi.
+- **UID tekshiruvi.** Daemon ulanayotgan TCP uchining egasini `/proc/net/tcp` dan aniqlaydi. Egasi Launcher UID’i bo‘lmasa, ulanish rad etiladi. Jadvalni o‘qib bo‘lmasa, faqat HMAC tekshiruviga tayaniladi.
+- **Allowlist (`BydSdkPolicy`).** Daemon faqat `android.hardware.bydauto.*Device` klasslaridagi getterlarni bajaradi. Setterlardan faqat Launcher ishlatadigan 14 tasi ruxsat etilgan, aniq parametr turlari va diapazonlari bilan. Argument turi faqat primitiv, `String` yoki primitiv massiv bo‘lishi mumkin. Ilova ham yozuvni yuborishdan oldin shu siyosatni tekshiradi.
 
 ```java
 BydSdk.Device statistic = BydSdk.get(context).device(
@@ -45,7 +66,9 @@ BydSdk.Device statistic = BydSdk.get(context).device(
 double soc = statistic.call("getElecPercentageValue").asDouble();
 ```
 
-## Iqlim boshqaruvi
+## Iqlim va avtomobil sozlamalari
+
+Egasining 2026-12-05 dagi qaroriga ko‘ra iqlim, rekuperatsiya va zaryad chegarasi har qanday vites va tezlikda ishlaydi, park himoyasi yo‘q. Xavfsizlik yozuvni ko‘pi bilan bir marta yuborishga, allowlist’ga va qayta o‘qib tasdiqlashga tayanadi. Zaryad chegarasi o‘zgarganda avval master switch tasdiqlanadi, sig‘im faqat shundan keyin yoziladi. Java javobi 20 soniyada kelmasa, UI tugmalarni ochadi va «Javob kelmadi» deb ko‘rsatadi.
 
 APK’dagi **Iqlim** paneli konditsionerni yoqib-o‘chiradi, haydovchi zonasining haroratini joriy °C yoki °F birligida bir darajaga o‘zgartiradi va old o‘rindiqlarning isitish hamda shamollatish darajalarini boshqaradi. Launcher joriy holatni SDK orqali o‘qiydi va buyruqdan keyin natijani qayta tekshiradi. Tasdiqlanmagan buyruq uchun **Tasdiqlanmadi** holati ko‘rinadi. O‘qib bo‘lmaydigan funksiya `—` bilan ko‘rsatiladi va tugmasi bosilmaydi. Brauzer prototipi namuna holatida ishlaydi. [BYD OpenAPI SDK, 6.6-bo‘lim](https://oip.byd.com/uploads/20210824/46cd2d7c2e878b0a1c6b066967e7f6fd.pdf) · [DiLink qabul sinovi](../docs/knowledge/tests/acceptance.md)
 

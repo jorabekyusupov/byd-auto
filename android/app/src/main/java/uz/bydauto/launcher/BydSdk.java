@@ -74,8 +74,12 @@ final class BydSdk {
     private static final Map<String, Method> METHODS = new ConcurrentHashMap<>();
     private static final Set<String> MISSING_METHODS = ConcurrentHashMap.newKeySet();
 
-    /** Result of an SDK device/method probe. */
-    enum State { OK, DENIED, SDK_MISSING, METHOD_MISSING, NO_DATA, ERROR, OUTCOME_UNKNOWN }
+    /**
+     * Result of an SDK device/method probe. {@link #NOT_SENT} means the request never
+     * reached the HAL (for example the daemon lane was busy); {@link #OUTCOME_UNKNOWN}
+     * means a write may or may not have taken effect.
+     */
+    enum State { OK, DENIED, SDK_MISSING, METHOD_MISSING, NO_DATA, ERROR, OUTCOME_UNKNOWN, NOT_SENT }
 
     /** One reflected SDK call. {@code value} is the raw return value when state is OK. */
     record Reply(State state, Object value, boolean deadBinder) {
@@ -158,7 +162,12 @@ final class BydSdk {
             return call(method, new Class<?>[]{parameterType}, argument);
         }
 
-        /** A write can switch transports after a local denial. The daemon request is never replayed. */
+        /**
+         * Vehicle write. It reaches the HAL at most once: another transport is tried only
+         * when the previous one definitely did not execute it
+         * ({@link BydSdk#definitelyNotExecuted}).
+         * Any other failure becomes {@link State#OUTCOME_UNKNOWN} and is never retried.
+         */
         Reply write(String method, Class<?>[] parameterTypes, Object... arguments) {
             if (state != State.OK) return new Reply(state);
             return owner.call(this, method, parameterTypes, arguments, true);
@@ -298,14 +307,19 @@ final class BydSdk {
 
     private Reply call(Device device, String method, Class<?>[] parameterTypes, Object[] arguments,
                        boolean write) {
+        return write
+                ? callWrite(device, method, parameterTypes, arguments)
+                : callRead(device, method, parameterTypes, arguments);
+    }
+
+    /** Reads are idempotent, so a failed transport may be followed by the other one. */
+    private Reply callRead(Device device, String method, Class<?>[] parameterTypes, Object[] arguments) {
         String callKey = device.className + '#' + method;
         long now = monotonicMillis();
         if (shell != null && isShellPreferred(callKey, now)) {
-            Reply shellReply = shell.call(device.className, method, parameterTypes, arguments, write);
+            Reply shellReply = shell.call(device.className, method, parameterTypes, arguments, false);
             if (shellReply != null && shellReply.state != State.ERROR) {
-                if (shellReply.state != State.OUTCOME_UNKNOWN) {
-                    shellPreferredUntil.put(callKey, now + SHELL_STICKY_MS);
-                }
+                shellPreferredUntil.put(callKey, now + SHELL_STICKY_MS);
                 lastTransport = "shell";
                 return shellReply;
             }
@@ -318,9 +332,8 @@ final class BydSdk {
         Reply reply = receiver.isOk() ? invoke(receiver.value(), method, parameterTypes, arguments) : receiver;
         Reply result = reply;
         if (shell != null && (!receiver.isOk() || reply.state == State.DENIED
-                || reply.state == State.METHOD_MISSING
-                || (!write && reply.state == State.ERROR))) {
-            Reply shellReply = shell.call(device.className, method, parameterTypes, arguments, write);
+                || reply.state == State.METHOD_MISSING || reply.state == State.ERROR)) {
+            Reply shellReply = shell.call(device.className, method, parameterTypes, arguments, false);
             if (shellReply != null && useShellReply(reply, shellReply)) {
                 lastTransport = "shell";
                 result = shellReply;
@@ -334,6 +347,60 @@ final class BydSdk {
             invalidate(device.className);
         }
         return result;
+    }
+
+    private Reply callWrite(Device device, String method, Class<?>[] parameterTypes, Object[] arguments) {
+        String refusal = BydSdkPolicy.check(device.className, method, parameterTypes, arguments, true);
+        if (refusal != null) {
+            Log.w(TAG, "write refused by policy: " + device.className + '#' + method + " (" + refusal + ")");
+            return new Reply(State.DENIED);
+        }
+        String callKey = device.className + '#' + method;
+        long now = monotonicMillis();
+        boolean shellTried = false;
+        if (shell != null && isShellPreferred(callKey, now)) {
+            shellTried = true;
+            Reply shellReply = shell.call(device.className, method, parameterTypes, arguments, true);
+            if (shellReply != null && !definitelyNotExecuted(shellReply.state)) {
+                lastTransport = "shell";
+                return settleWrite(device, shellReply);
+            }
+            // null: the request was never written to the daemon socket.
+            shellPreferredUntil.remove(callKey);
+        }
+
+        lastTransport = "direct";
+        Reply receiver = direct.probe(device.className, device.permission);
+        if (receiver.isOk()) {
+            Reply reply = invoke(receiver.value(), method, parameterTypes, arguments);
+            if (!definitelyNotExecuted(reply.state)) return settleWrite(device, reply);
+            receiver = reply;
+        }
+        // Nothing reached the HAL on the direct path (no device handle, or a definite refusal).
+        if (shell != null && !shellTried) {
+            Reply shellReply = shell.call(device.className, method, parameterTypes, arguments, true);
+            if (shellReply != null && useShellReply(receiver, shellReply)) {
+                lastTransport = "shell";
+                if (shellReply.isOk() || shellReply.state == State.NO_DATA) {
+                    shellPreferredUntil.put(callKey, now + SHELL_STICKY_MS);
+                }
+                return settleWrite(device, shellReply);
+            }
+        }
+        return receiver.state == State.ERROR || receiver.state == State.NO_DATA
+                ? new Reply(State.NOT_SENT) : receiver;
+    }
+
+    /** States that prove the request did not execute, so another transport may try it. */
+    static boolean definitelyNotExecuted(State state) {
+        return state == State.DENIED || state == State.SDK_MISSING
+                || state == State.METHOD_MISSING || state == State.NOT_SENT;
+    }
+
+    private Reply settleWrite(Device device, Reply reply) {
+        if (reply.deadBinder()) invalidate(device.className);
+        if (reply.state == State.ERROR) return new Reply(State.OUTCOME_UNKNOWN, null, reply.deadBinder());
+        return reply;
     }
 
     private boolean isShellPreferred(String callKey, long now) {
@@ -644,8 +711,12 @@ final class BydSdk {
     }
 
     /**
-     * UID 2000 daemon transport. The socket is bound to loopback and every request
-     * carries a per-process random token; the daemon exposes only {@code probe}/{@code call}.
+     * UID 2000 daemon transport. The socket is bound to loopback. Both sides prove that
+     * they hold the per-process random token with an HMAC challenge-response
+     * ({@link BydSdkWire#proof}); the token itself never crosses the socket, so a process
+     * that grabs the port first learns nothing and cannot answer the challenge. The daemon
+     * also checks the connecting UID and serves only allowlisted calls
+     * ({@link BydSdkPolicy}).
      */
     static final class ShellTransport implements ShellClient {
         private static final int BASE_PORT = 19979;
@@ -681,7 +752,6 @@ final class BydSdk {
             if (!ensureLocked()) return new Reply(State.ERROR);
             try {
                 JSONObject request = new JSONObject();
-                request.put("token", token);
                 request.put("op", "probe");
                 request.put("device", className);
                 if (permission != null) request.put("permission", permission);
@@ -704,15 +774,15 @@ final class BydSdk {
                                        Object[] arguments, boolean write) {
             JSONObject request = new JSONObject();
             try {
-                request.put("token", token);
                 request.put("op", "call");
                 request.put("device", className);
                 request.put("method", method);
                 request.put("types", BydSdkWire.encodeTypes(parameterTypes));
                 request.put("args", BydSdkWire.encodeArguments(arguments));
+                request.put("write", write);
             } catch (JSONException failure) {
                 lastError = String.valueOf(failure);
-                return new Reply(State.ERROR);
+                return new Reply(write ? State.NOT_SENT : State.ERROR);
             }
 
             if (!ensureLocked()) return null;
@@ -739,7 +809,6 @@ final class BydSdk {
             if (socket == null || socket.isClosed()) return;
             try {
                 JSONObject request = new JSONObject();
-                request.put("token", token);
                 request.put("op", "reset");
                 request.put("device", className);
                 requestLocked(request);
@@ -821,8 +890,8 @@ final class BydSdk {
         }
 
         private boolean launchLocked(String classpath, int candidate) {
-            String command = buildLaunchCommand(
-                    classpath, candidate, token, owner.baseContext.getPackageName());
+            String command = buildLaunchCommand(classpath, candidate, token,
+                    owner.baseContext.getPackageName(), android.os.Process.myUid());
             LoopbackAdb.Result result = LoopbackAdb.exec(command);
             if (result.status() != LoopbackAdb.Status.CONNECTED) {
                 lastError = "adb " + result.status().name().toLowerCase(Locale.ROOT);
@@ -832,12 +901,12 @@ final class BydSdk {
         }
 
         static String buildLaunchCommand(String classpath, int candidate,
-                                         String token, String packageName) {
+                                         String token, String packageName, int clientUid) {
             return "if command -v nohup >/dev/null 2>&1; then NOHUP=nohup; else NOHUP=''; fi; "
                     + "CLASSPATH=" + shellQuote(classpath)
                     + " $NOHUP app_process /system/bin --nice-name=byd_sdk_daemon "
-                    + DAEMON_CLASS + " " + candidate + " " + token + " "
-                    + shellQuote(packageName)
+                    + DAEMON_CLASS + " " + candidate + " " + shellQuote(token) + " "
+                    + shellQuote(packageName) + " " + clientUid
                     + " >/data/local/tmp/byd_sdk_daemon.log 2>&1 </dev/null &";
         }
 
@@ -980,19 +1049,11 @@ final class BydSdk {
                             new OutputStreamWriter(candidateSocket.getOutputStream(),
                                     StandardCharsets.UTF_8), true);
 
-                    JSONObject hello = new JSONObject();
-                    hello.put("token", token);
-                    hello.put("op", "hello");
-                    candidateWriter.println(hello.toString());
-                    String line = candidateReader.readLine();
-                    if (line != null) {
-                        JSONObject response = new JSONObject(line);
-                        if (response.optBoolean("ok", false)) {
-                            socket = candidateSocket;
-                            reader = candidateReader;
-                            writer = candidateWriter;
-                            return true;
-                        }
+                    if (authenticate(token, candidateReader, candidateWriter)) {
+                        socket = candidateSocket;
+                        reader = candidateReader;
+                        writer = candidateWriter;
+                        return true;
                     }
                 } catch (IOException | JSONException ignored) {
                     // The daemon may still be starting; retry briefly.
@@ -1006,6 +1067,29 @@ final class BydSdk {
                 }
             }
             return false;
+        }
+
+        /**
+         * Mutual challenge-response. The client accepts the peer only if it proves the
+         * token over the client's fresh nonce, then proves the token over the daemon's.
+         */
+        static boolean authenticate(String token, BufferedReader reader, PrintWriter writer)
+                throws IOException, JSONException {
+            String clientNonce = BydSdkWire.newNonce();
+            writer.println(new JSONObject().put("op", "hello").put("nonce", clientNonce));
+            String line = reader.readLine();
+            if (line == null) return false;
+            JSONObject challenge = new JSONObject(line);
+            String daemonNonce = challenge.optString("nonce", "");
+            String serverProof = challenge.optString("proof", "");
+            if (daemonNonce.isEmpty() || !BydSdkWire.proofMatches(serverProof,
+                    BydSdkWire.proof(token, "srv", clientNonce, daemonNonce))) {
+                return false;
+            }
+            writer.println(new JSONObject().put("op", "auth")
+                    .put("proof", BydSdkWire.proof(token, "cli", daemonNonce, clientNonce)));
+            line = reader.readLine();
+            return line != null && new JSONObject(line).optBoolean("ok", false);
         }
 
         private JSONObject requestLocked(JSONObject request) throws IOException, JSONException {

@@ -1,5 +1,17 @@
 # Bilimlar bazasi o‘zgarishlari
 
+## 2026-12-05
+
+- To‘liq kod ko‘rigi natijasida [tuzatish rejasi](../plans/2026-12-05-tuzatish-rejasi.md) yozildi. Egasi qarorlari: release imzo kerak emas, Yandex plitalari qoladi, fonda safar yozish uchun foreground service’ga rozi, boshqaruvlar har qanday holatda ishlaydi.
+- `BYD-Launcher-0.4.2` (`versionCode 16`, 2026-12-02) qaydi. CARTO plitalari «API KEY REQUIRED» qaytara boshlagani uchun jonli xarita Yandex raster plitalariga (`core-renderer-tiles.maps.yandex.net`, EPSG:3395) o‘tdi. Yandex Music `▶` tugmasi `MediaBrowserService` orqali fonda ijroni boshlaydi. Fizik sinov ochiq.
+- `BYD-Launcher-0.4.3` (`versionCode 17`) yig‘ildi: lint `0` xato, `24` JVM unit test o‘tdi. O‘zgarishlar:
+  - D-029: yozuv HAL’ga ko‘pi bilan bir marta yetadi; yangi `NOT_SENT` holati qo‘shildi; daemon timeout’i `OUTCOME_UNKNOWN` bo‘ladi; iqlimning ikkinchi zaxira yozuvlari va defrost toggle `2` olib tashlandi; readback 3 soniya.
+  - D-030: daemon HMAC challenge-response, `/proc/net/tcp` bo‘yicha UID tekshiruvi va `BydSdkPolicy` allowlist’i; wire format endi istalgan klassni yuklamaydi.
+  - D-026 yangilandi: park himoyasi olib tashlandi; zaryad switch’i sig‘imdan oldin tasdiqlanadi.
+  - Buyruq worker’idagi istisno va JS watchdog (20 s) tugmalarni qotirmaydi. Telemetriya poll’i bitta xatodan keyin ham to‘xtamaydi. Trip reset darhol ko‘rinadi.
+  - ADB kalit so‘ramasa, diagnostika ogohlantirish chiqaradi.
+  - Fizik sinov ochiq: T-29, T-30.
+
 ## 2026-11-29
 
 - `BYD-Launcher-0.4.1` (`versionCode 15`) yig‘ildi (`0` lint xato): Yandex Music yopiq bo‘lganda `▶` tugmasi `ru.yandex.music` ni ochib `KEYCODE_MEDIA_PLAY` yuboradi va bo‘sh `com.byd.mediacenter` sessiyasini e’tiborsiz qoldiradi; chap panelga `LocationBridge` (`LocationManager`) + CartoDB Dark/Voyager jonli GPS xarita plitalari (oflayn Toshkent vector zaxirasi va 1 bosishda `Yandex Navigator` ochish bilan) qo‘shildi. `0.2.4–0.4.1` bo‘yicha barcha fizik sinovlar va D-025–D-028 qarorlari OKF hujjatlariga (`launcher-telemetry.md`, `device-results.md`, `decisions/project.md`, `components/launcher.md`) saqlandi.

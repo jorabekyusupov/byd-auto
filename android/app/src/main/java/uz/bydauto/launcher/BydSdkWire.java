@@ -4,17 +4,51 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.Base64;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * JSON wire format shared by the app process and the {@code UID 2000} SDK daemon.
  *
  * <p>Only the argument shapes used by the vehicle SDK are supported: primitives,
- * Strings, primitive arrays, {@code byte[]}, and {@code Class} arguments. Unknown
- * objects fall back to their string form.
+ * Strings, primitive arrays and {@code byte[]}. Any other parameter type is rejected,
+ * so a request cannot make the daemon load arbitrary classes.
  */
 final class BydSdkWire {
+    private static final SecureRandom RANDOM = new SecureRandom();
+
     private BydSdkWire() {}
+
+    static String newNonce() {
+        byte[] nonce = new byte[18];
+        RANDOM.nextBytes(nonce);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(nonce);
+    }
+
+    /** HMAC-SHA256 of {@code label|first|second} keyed by the per-process token. */
+    static String proof(String token, String label, String first, String second) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(token.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] digest = mac.doFinal((label + '|' + first + '|' + second)
+                    .getBytes(StandardCharsets.UTF_8));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
+        } catch (GeneralSecurityException impossible) {
+            throw new IllegalStateException("HmacSHA256 unavailable", impossible);
+        }
+    }
+
+    static boolean proofMatches(String received, String expected) {
+        if (received == null || expected == null) return false;
+        return MessageDigest.isEqual(received.getBytes(StandardCharsets.UTF_8),
+                expected.getBytes(StandardCharsets.UTF_8));
+    }
 
     static JSONArray encodeTypes(Class<?>[] types) {
         JSONArray array = new JSONArray();
@@ -179,14 +213,8 @@ final class BydSdkWire {
             case "float[]" -> float[].class;
             case "boolean[]" -> boolean[].class;
             case "byte[]" -> byte[].class;
-            case "class" -> Class.class;
-            default -> {
-                try {
-                    yield Class.forName(name);
-                } catch (ClassNotFoundException missing) {
-                    throw new JSONException("Unknown parameter type: " + name);
-                }
-            }
+            case "java.lang.String" -> String.class;
+            default -> throw new JSONException("Unsupported parameter type: " + name);
         };
     }
 
@@ -206,7 +234,6 @@ final class BydSdkWire {
             return text.isEmpty() ? '\0' : text.charAt(0);
         }
         if (type == String.class) return String.valueOf(raw);
-        if (type == Class.class) return decodeClassName(String.valueOf(raw));
         if (type == int[].class) {
             JSONArray array = (JSONArray) raw;
             int[] values = new int[array.length()];
@@ -248,11 +275,6 @@ final class BydSdkWire {
                     : text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
         }
         return raw;
-    }
-
-    private static Class<?> decodeClassName(String value) throws JSONException {
-        String name = value.startsWith("class:") ? value.substring("class:".length()) : value;
-        return decodeType(name);
     }
 
     private static double number(Object raw) {
