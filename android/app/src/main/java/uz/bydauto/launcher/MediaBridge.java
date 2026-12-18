@@ -100,6 +100,12 @@ final class MediaBridge {
             long actions = pb != null ? pb.getActions() : 0L;
             long positionMs = interpolatePositionMs(pb, durationMs, SystemClock.elapsedRealtime());
 
+            if (AppCatalog.DIAUTO.equals(pkg) && (title == null || DIAUTO_PLACEHOLDER_TITLE.equals(title))) {
+                // DiAuto plays from the phone but does not share track details.
+                title = "Telefondan ijro";
+                artist = "Qo‘shiq nomi uchun DiAuto’da «AA now playing on media session» ni yoqing";
+            }
+
             root.put("active", true);
             root.put("packageName", pkg != null ? pkg : "");
             root.put("appLabel", resolveAppLabel(pkg));
@@ -397,37 +403,55 @@ final class MediaBridge {
         }
         if (sessions == null || sessions.isEmpty()) return null;
 
-        MediaController playingYandex = null;
-        MediaController playingAny = null;
-        MediaController pausedYandex = null;
-        MediaController withMeta = null;
+        MediaController best = null;
+        int bestRank = RANK_IGNORE;
         for (MediaController c : sessions) {
             if (c == null) continue;
-            String pkg = c.getPackageName();
-            boolean isYandex = YANDEX_MUSIC_PACKAGE.equals(pkg);
             PlaybackState pb = c.getPlaybackState();
             boolean isPlaying = pb != null && (pb.getState() == PlaybackState.STATE_PLAYING
                     || pb.getState() == PlaybackState.STATE_BUFFERING);
             MediaMetadata meta = c.getMetadata();
-            boolean hasTrackMeta = meta != null && (firstNonEmpty(
+            String title = meta == null ? null : firstNonEmpty(
                     metaString(meta, MediaMetadata.METADATA_KEY_TITLE),
-                    metaString(meta, MediaMetadata.METADATA_KEY_DISPLAY_TITLE),
-                    metaString(meta, MediaMetadata.METADATA_KEY_ARTIST)) != null);
-            if (isYandex && isPlaying) {
-                playingYandex = c;
-                break;
+                    metaString(meta, MediaMetadata.METADATA_KEY_DISPLAY_TITLE));
+            String artist = meta == null ? null : metaString(meta, MediaMetadata.METADATA_KEY_ARTIST);
+            int rank = rankSession(c.getPackageName(), isPlaying, title, artist);
+            if (rank < bestRank) {
+                best = c;
+                bestRank = rank;
             }
-            if (isPlaying && playingAny == null) playingAny = c;
-            if (isYandex && pausedYandex == null) pausedYandex = c;
-            if (withMeta == null && hasTrackMeta) withMeta = c;
         }
-        if (playingYandex != null) return playingYandex;
-        if (playingAny != null) return playingAny;
-        if (pausedYandex != null) return pausedYandex;
-        // Ignore empty idle system sessions (e.g. paused BYD MediaCenter with no track)
-        // so tapping Play cleanly launches Yandex Music instead.
-        return withMeta;
+        return best;
     }
+
+    static final int RANK_IGNORE = Integer.MAX_VALUE;
+
+    /**
+     * Orders media sessions for the Launcher card; lower wins, {@link #RANK_IGNORE} is skipped.
+     *
+     * <p>DiAuto (the phone over Android Auto) comes first while it plays, then local Yandex
+     * Music. A paused DiAuto session still wins over idle players once it carries a real track,
+     * which it does only with DiAuto's "AA now playing on media session" setting enabled.
+     * DiAuto keeps an idle placeholder session ("Android Auto") before the first connection;
+     * that one, and empty system sessions such as BYD MediaCenter, are ignored.
+     */
+    static int rankSession(String pkg, boolean playing, String title, String artist) {
+        boolean diAuto = AppCatalog.DIAUTO.equals(pkg);
+        boolean yandex = YANDEX_MUSIC_PACKAGE.equals(pkg);
+        boolean hasTrack = title != null && !title.isEmpty()
+                || artist != null && !artist.isEmpty();
+        if (diAuto) {
+            if (playing) return 0;
+            if (hasTrack && !DIAUTO_PLACEHOLDER_TITLE.equals(title)) return 2;
+            return RANK_IGNORE;
+        }
+        if (yandex) return playing ? 1 : 4;
+        if (playing) return 3;
+        return hasTrack ? 5 : RANK_IGNORE;
+    }
+
+    /** Title DiAuto puts on its session when no phone track metadata is available. */
+    static final String DIAUTO_PLACEHOLDER_TITLE = "Android Auto";
 
     static long interpolatePositionMs(PlaybackState pb, long durationMs, long nowElapsedMs) {
         if (pb == null) return 0L;
@@ -456,6 +480,7 @@ final class MediaBridge {
     private String resolveAppLabel(String packageName) {
         if (packageName == null || packageName.isEmpty()) return "Musiqa";
         if (YANDEX_MUSIC_PACKAGE.equals(packageName)) return "Yandex Music";
+        if (AppCatalog.DIAUTO.equals(packageName)) return "DiAuto · Telefon";
         try {
             ApplicationInfo info = packageManager.getApplicationInfo(packageName, 0);
             CharSequence label = packageManager.getApplicationLabel(info);

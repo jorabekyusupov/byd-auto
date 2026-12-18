@@ -9,6 +9,8 @@
     <string name="home_failed">BYD bosh ekranini ochib bo‘lmadi. Tizimning Home tugmasidan foydalaning.</string>
     <string name="music_unavailable">Yandex Music o‘rnatilmagan. Uni DiLink’ga o‘rnating yoki faol media ilovani ishga tushiring.</string>
     <string name="music_failed">Musiqa ilovasini ochib bo‘lmadi.</string>
+    <string name="music_background_failed">Yandex Music fonda ijroni boshlamadi. Uni bir marta ochib, ijroni o‘zi boshlang.</string>
+    <string name="music_background_unverified">Ijro buyrug‘i yuborildi, lekin tekshirib bo‘lmadi. Sozlamalarda «Musiqa metama’lumotlari» ruxsatini yoqing.</string>
     <string name="map_unavailable">Yandex Navigator yoki Yandex Maps o‘rnatilmagan.</string>
     <string name="map_failed">Xarita ilovasini ochib bo‘lmadi.</string>
     <string name="app_launch_failed">Tanlangan ilovani ochib bo‘lmadi.</string>

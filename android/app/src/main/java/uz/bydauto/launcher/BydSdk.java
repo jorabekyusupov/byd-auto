@@ -721,8 +721,14 @@ final class BydSdk {
     static final class ShellTransport implements ShellClient {
         private static final int BASE_PORT = 19979;
         private static final int PORT_TRIES = 3;
-        private static final long RETRY_MS = 30_000L;
+        /** Back-off after a failed start: 3 s, 6 s, 12 s, 24 s, then every 30 s. */
+        private static final long FIRST_RETRY_MS = 3_000L;
+        private static final long MAX_RETRY_MS = 30_000L;
         private static final long CONNECT_TIMEOUT_MS = 1_500L;
+        /** app_process on DiLink can take several seconds to load the dex and bind the port. */
+        private static final long FIRST_START_WAIT_MS = 12_000L;
+        private static final long NEXT_START_WAIT_MS = 4_000L;
+        private static final long CONNECT_RETRY_SLEEP_MS = 150L;
         private static final String DAEMON_CLASS = "uz.bydauto.launcher.BydSdkDaemon";
         private static final String TMP_DEX_DIR = "/data/local/tmp/byd_sdk_daemon";
 
@@ -732,6 +738,7 @@ final class BydSdk {
         private BufferedReader reader;
         private PrintWriter writer;
         private long nextAttemptAt;
+        private int failedStarts;
         private String lastError = "";
 
         ShellTransport(BydSdk owner) {
@@ -833,58 +840,75 @@ final class BydSdk {
             try {
                 // Reuse a daemon that is already listening with this process token.
                 for (int candidate = BASE_PORT; candidate < BASE_PORT + PORT_TRIES; candidate++) {
-                    if (connectLocked(candidate, 1)) {
-                        lastError = "";
-                        nextAttemptAt = 0L;
-                        return true;
+                    if (connectLocked(candidate, 0L) == Connect.OK) {
+                        return startedLocked(now, candidate, "reused");
                     }
                 }
 
                 // A previous app process may still own these ports for up to two minutes.
-                killOldDaemonsLocked();
-                String classpath = prepareClasspathLocked();
+                // The kill runs in the same ADB session as the dex copy: each session costs
+                // a TCP connect and an RSA signature in the Android keystore.
+                String classpath = prepareClasspathLocked(KILL_OLD_DAEMONS);
                 for (int candidate = BASE_PORT; candidate < BASE_PORT + PORT_TRIES; candidate++) {
                     if (!launchLocked(classpath, candidate)) {
                         // ADB itself is unavailable; another port will not change that.
                         if (lastError.startsWith("adb ")) break;
                         continue;
                     }
-                    if (connectLocked(candidate, 20)) {
-                        lastError = "";
-                        nextAttemptAt = 0L;
-                        return true;
+                    long wait = candidate == BASE_PORT ? FIRST_START_WAIT_MS : NEXT_START_WAIT_MS;
+                    if (connectLocked(candidate, wait) == Connect.OK) {
+                        return startedLocked(now, candidate, "launched");
                     }
                 }
             } catch (RuntimeException failure) {
                 lastError = String.valueOf(failure);
             }
-            nextAttemptAt = now + RETRY_MS;
+            failedStarts++;
+            long retry = retryDelayMs(failedStarts);
+            nextAttemptAt = monotonicMillis() + retry;
             if (lastError.isEmpty()) lastError = "daemon unavailable";
+            Log.w(TAG, "SDK daemon unavailable after " + (monotonicMillis() - now)
+                    + " ms (" + lastError + "); retry in " + retry + " ms");
             return false;
         }
 
-        private void killOldDaemonsLocked() {
-            String command = "KILLED=0; for p in $(ps -A -o PID,ARGS | grep ' byd_sdk_daemon$' "
-                    + "| grep -v grep | awk '{print $1}'); do kill -9 $p 2>/dev/null && KILLED=1; done; "
-                    + "[ $KILLED -eq 1 ] && sleep 1; true";
-            LoopbackAdb.exec(command);
+        private boolean startedLocked(long startedAt, int port, String how) {
+            lastError = "";
+            nextAttemptAt = 0L;
+            failedStarts = 0;
+            Log.i(TAG, "SDK daemon " + how + " on port " + port + " in "
+                    + (monotonicMillis() - startedAt) + " ms");
+            return true;
         }
 
-        private String prepareClasspathLocked() {
+        static long retryDelayMs(int failedStarts) {
+            if (failedStarts <= 1) return FIRST_RETRY_MS;
+            long delay = FIRST_RETRY_MS << Math.min(failedStarts - 1, 4);
+            return Math.min(delay, MAX_RETRY_MS);
+        }
+
+        static final String KILL_OLD_DAEMONS = "KILLED=0; for p in $(ps -A -o PID,ARGS "
+                + "| grep ' byd_sdk_daemon$' | grep -v grep | awk '{print $1}'); "
+                + "do kill -9 $p 2>/dev/null && KILLED=1; done; "
+                + "[ $KILLED -eq 1 ] && sleep 1; true";
+
+        /** Runs {@code preamble} over ADB first, in the dex-copy session when there is one. */
+        private String prepareClasspathLocked(String preamble) {
             String apkPath = owner.baseContext.getPackageCodePath();
             StringBuilder classpath = new StringBuilder(apkPath);
             File external = owner.baseContext.getExternalFilesDir(null);
-            if (external == null) return classpath.toString();
             File apkFile = new File(apkPath);
-            String stamp = apkStamp(apkFile);
-            List<File> dexFiles = extractDaemonDex(apkFile, new File(external, "byd-sdk-daemon"));
-            if (dexFiles != null && !dexFiles.isEmpty()) {
-                String tmp = copyDexToTmp(dexFiles, stamp);
-                for (File dex : dexFiles) {
-                    classpath.append(':').append(tmp != null
-                            ? tmp + "/" + dex.getName()
-                            : dex.getAbsolutePath());
-                }
+            List<File> dexFiles = external == null ? null
+                    : extractDaemonDex(apkFile, new File(external, "byd-sdk-daemon"));
+            if (dexFiles == null || dexFiles.isEmpty()) {
+                LoopbackAdb.exec(preamble);
+                return classpath.toString();
+            }
+            String tmp = copyDexToTmp(preamble, dexFiles, apkStamp(apkFile));
+            for (File dex : dexFiles) {
+                classpath.append(':').append(tmp != null
+                        ? tmp + "/" + dex.getName()
+                        : dex.getAbsolutePath());
             }
             return classpath.toString();
         }
@@ -916,8 +940,9 @@ final class BydSdk {
          * app-specific external directory. Returns null when the copy cannot be
          * verified; the caller then falls back to the external paths.
          */
-        private static String copyDexToTmp(List<File> dexFiles, String stamp) {
-            LoopbackAdb.Result result = LoopbackAdb.exec(buildCopyDexCommand(dexFiles, stamp));
+        private static String copyDexToTmp(String preamble, List<File> dexFiles, String stamp) {
+            LoopbackAdb.Result result = LoopbackAdb.exec(
+                    preamble + "; " + buildCopyDexCommand(dexFiles, stamp));
             if (result.status() == LoopbackAdb.Status.CONNECTED
                     && result.details().contains("BYD_DEX_OK")) {
                 return TMP_DEX_DIR;
@@ -1034,9 +1059,18 @@ final class BydSdk {
             return files;
         }
 
-        private boolean connectLocked(int candidate, int attempts) {
-            for (int attempt = 0; attempt < attempts; attempt++) {
+        enum Connect { OK, NO_LISTENER, WRONG_PEER }
+
+        /**
+         * Connects and authenticates, retrying while nothing listens on the port yet, for up
+         * to {@code waitMs} (at least one attempt). A peer that answers but fails the
+         * handshake is another daemon; waiting longer will not change that.
+         */
+        private Connect connectLocked(int candidate, long waitMs) {
+            long deadline = monotonicMillis() + waitMs;
+            while (true) {
                 Socket candidateSocket = new Socket(Proxy.NO_PROXY);
+                boolean answered = false;
                 try {
                     candidateSocket.connect(
                             new InetSocketAddress("127.0.0.1", candidate),
@@ -1048,25 +1082,26 @@ final class BydSdk {
                     PrintWriter candidateWriter = new PrintWriter(
                             new OutputStreamWriter(candidateSocket.getOutputStream(),
                                     StandardCharsets.UTF_8), true);
-
                     if (authenticate(token, candidateReader, candidateWriter)) {
                         socket = candidateSocket;
                         reader = candidateReader;
                         writer = candidateWriter;
-                        return true;
+                        return Connect.OK;
                     }
+                    answered = true;
                 } catch (IOException | JSONException ignored) {
-                    // The daemon may still be starting; retry briefly.
+                    // Not listening yet, or the daemon is still starting; retry briefly.
                 }
                 closeQuietly(candidateSocket);
+                if (answered) return Connect.WRONG_PEER;
+                if (monotonicMillis() + CONNECT_RETRY_SLEEP_MS > deadline) return Connect.NO_LISTENER;
                 try {
-                    Thread.sleep(150L);
+                    Thread.sleep(CONNECT_RETRY_SLEEP_MS);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
-                    return false;
+                    return Connect.NO_LISTENER;
                 }
             }
-            return false;
         }
 
         /**

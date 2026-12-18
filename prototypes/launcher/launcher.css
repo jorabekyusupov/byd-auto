@@ -1713,7 +1713,34 @@ a { color: inherit; }
   left: 0;
   overflow: hidden;
   z-index: 2;
-  background: transparent;
+  /* Solid backdrop: the sample atlas must never show through missing tiles. */
+  background: var(--panel-2);
+}
+
+/* With the live map on, hide the sample atlas and its demo route entirely. */
+.map-view.is-live .map-scene {
+  display: none;
+}
+
+.live-map-status {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 4;
+  max-width: 80%;
+  margin: 0;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: var(--panel);
+  color: inherit;
+  font-size: 15px;
+  text-align: center;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.live-map-status[hidden] {
+  display: none;
 }
 
 .live-map-layer[hidden] {

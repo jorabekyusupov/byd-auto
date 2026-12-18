@@ -28,6 +28,33 @@ const liveMap = {
   tiles: new Map(),
 };
 
+const TILE_RETRY_MS = 5000;
+
+function liveTileUrl(z, x, y, themeParam) {
+  return "https://core-renderer-tiles.maps.yandex.net/tiles?l=map&lang=uz_UZ&scale=1"
+    + "&x=" + x + "&y=" + y + "&z=" + z + themeParam;
+}
+
+function updateLiveMapStatus() {
+  const status = byId("live-map-status");
+  if (!status) return;
+  let visibleLoaded = 0;
+  let visibleFailed = 0;
+  for (const img of liveMap.tiles.values()) {
+    if (img.classList.contains("loaded")) visibleLoaded++;
+    else if (img.dataset.failed === "1") visibleFailed++;
+  }
+  if (visibleLoaded > 0) {
+    status.hidden = true;
+  } else if (visibleFailed > 0) {
+    status.hidden = false;
+    status.textContent = "Xarita yuklanmadi — internet ulanishini tekshiring";
+  } else {
+    status.hidden = false;
+    status.textContent = "Xarita yuklanmoqda…";
+  }
+}
+
 const routeStart = [[575, 819], [580, 758], [583, 698], [592, 647],
   [607, 563], [595, 551], [586, 536], [588, 520], [597, 505], [620, 490], [649, 500]];
 
@@ -870,6 +897,7 @@ function renderLiveMap() {
   const carEl = byId("live-map-car");
   if (!layer || !container || !carEl) return;
   layer.hidden = false;
+  mapView.classList.add("is-live");
 
   const width = mapView.clientWidth;
   const height = mapView.clientHeight;
@@ -903,9 +931,24 @@ function renderLiveMap() {
         img.alt = "";
         img.draggable = false;
         img.decoding = "async";
-        img.addEventListener("load", function () { this.classList.add("loaded"); });
-        img.src = "https://core-renderer-tiles.maps.yandex.net/tiles?l=map&lang=uz_UZ&scale=1"
-          + "&x=" + wrapTx + "&y=" + ty + "&z=" + z + themeParam;
+        const tileUrl = liveTileUrl(z, wrapTx, ty, themeParam);
+        img.addEventListener("load", function () {
+          this.dataset.failed = "";
+          this.classList.add("loaded");
+          updateLiveMapStatus();
+        });
+        img.addEventListener("error", function () {
+          const tile = this;
+          tile.dataset.failed = "1";
+          updateLiveMapStatus();
+          // Retry while the tile is still on screen (e.g. the network came back).
+          setTimeout(() => {
+            if (tile.parentNode && !tile.classList.contains("loaded")) {
+              tile.src = tileUrl + "&retry=" + Date.now();
+            }
+          }, TILE_RETRY_MS);
+        });
+        img.src = tileUrl;
         container.appendChild(img);
         liveMap.tiles.set(key, img);
       }
@@ -921,6 +964,8 @@ function renderLiveMap() {
       liveMap.tiles.delete(key);
     }
   }
+
+  updateLiveMapStatus();
 
   const carScreenX = Math.round(centerWorld.x - topLeftX);
   const carScreenY = Math.round(centerWorld.y - topLeftY);

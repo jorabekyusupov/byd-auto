@@ -56,6 +56,8 @@ final class AppCatalog {
     }
 
     String resolveMusicPackage(String activeMediaPackage) {
+        // The phone is playing through DiAuto: open DiAuto, not the local player.
+        if (DIAUTO.equals(activeMediaPackage) && isInstalled(DIAUTO)) return DIAUTO;
         if (isInstalled(YANDEX_MUSIC)) return YANDEX_MUSIC;
         if (activeMediaPackage != null && !activeMediaPackage.isEmpty()
                 && !activeMediaPackage.equals(appContext.getPackageName())
