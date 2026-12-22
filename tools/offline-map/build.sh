@@ -20,13 +20,15 @@ if [ "$BBOX" = country ]; then
 fi
 
 # Har safar eng yangi OSM fayli olinadi; tarmoq bo'lmasa, oldin yuklangani ishlatiladi.
+# Ulanish xatosida ham qayta urinadi: GitHub serveridan manba ba'zan birinchi urinishda ochilmaydi.
+RETRY="--retry 5 --retry-delay 20 --retry-all-errors --connect-timeout 30"
 md5of() { openssl dgst -md5 -r "$1" | cut -d' ' -f1; }
-LATEST=$(curl -fsSL --retry 3 "$URL.md5" | cut -d' ' -f1) || LATEST=
+LATEST=$(curl -fsSL $RETRY "$URL.md5" | cut -d' ' -f1) || LATEST=
 if [ -z "$LATEST" ]; then
   [ -f "$PBF" ] || { echo "OSM faylini yuklab bo'lmadi" >&2; exit 1; }
   echo "Ogohlantirish: yangi OSM tekshirilmadi, eski fayl ishlatiladi" >&2
 elif [ ! -f "$PBF" ] || [ "$(md5of "$PBF")" != "$LATEST" ]; then
-  curl -fL --retry 3 -o "$PBF.part" "$URL"
+  curl -fL $RETRY -o "$PBF.part" "$URL"
   [ "$(md5of "$PBF.part")" = "$LATEST" ] || { echo "MD5 mos emas" >&2; exit 1; }
   mv "$PBF.part" "$PBF"
 fi
