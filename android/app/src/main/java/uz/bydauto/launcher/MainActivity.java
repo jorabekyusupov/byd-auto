@@ -18,6 +18,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.view.KeyEvent;
+import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
@@ -37,6 +38,7 @@ public final class MainActivity extends Activity {
     private static final int RETURN_NOTIFICATION = 1;
     private static final int NOTIFICATION_PERMISSION = 2;
     private static final int LOCATION_PERMISSION = 3;
+    private static final int MIC_PERMISSION = 4;
 
     private WebView page;
     private NotificationManager notifications;
@@ -44,9 +46,14 @@ public final class MainActivity extends Activity {
     private MediaBridge media;
     private AppCatalog appCatalog;
     private LocationBridge location;
+    private OfflineTiles offlineTiles;
+    private MapUpdater mapUpdater;
     private final ExecutorService diagnostics = Executors.newSingleThreadExecutor();
     private AlertDialog diagnosticsDialog;
     private boolean diagnosticsRunning;
+    private AlertDialog micDialog;
+    private boolean micBusy;
+    private AlertDialog keyDialog;
 
     @Override
     @SuppressWarnings("SetJavaScriptEnabled")
@@ -57,12 +64,14 @@ public final class MainActivity extends Activity {
         media = new MediaBridge(getApplicationContext());
         appCatalog = new AppCatalog(getApplicationContext());
         location = new LocationBridge(getApplicationContext());
+        offlineTiles = new OfflineTiles(getApplicationContext());
+        mapUpdater = new MapUpdater(getApplicationContext(), offlineTiles);
         if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true);
         }
         page = new WebView(this);
         page.setBackgroundColor(0xff10131c);
-        page.setWebViewClient(new LauncherAssets(getAssets()));
+        page.setWebViewClient(new LauncherAssets(getAssets(), offlineTiles));
         WebSettings settings = page.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -98,10 +107,14 @@ public final class MainActivity extends Activity {
         telemetry.close();
         media.close();
         if (diagnosticsDialog != null) diagnosticsDialog.dismiss();
+        if (micDialog != null) micDialog.dismiss();
+        if (keyDialog != null) keyDialog.dismiss();
         diagnostics.shutdownNow();
         page.removeJavascriptInterface("BydLauncher");
         if (page.getParent() instanceof ViewGroup parent) parent.removeView(page);
         page.destroy();
+        mapUpdater.close();
+        offlineTiles.close();
         super.onDestroy();
     }
 
@@ -156,6 +169,11 @@ public final class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, results);
         if (requestCode == NOTIFICATION_PERMISSION && !isFinishing()) openDiAuto(false);
         if (requestCode == LOCATION_PERMISSION && !isFinishing()) location.resume();
+        if (requestCode == MIC_PERMISSION && micDialog != null) {
+            boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted) micDialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            else micDialog.setMessage(getString(R.string.mic_denied));
+        }
     }
 
     private void requestLocationPermission() {
@@ -224,8 +242,8 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void openMap(String provider, String query, double lat, double lon) {
-        Intent launch = appCatalog.buildMapLaunchIntent(provider, query, lat, lon);
+    private void openMap(String query, double lat, double lon) {
+        Intent launch = appCatalog.buildMapLaunchIntent(query, lat, lon);
         if (launch == null) {
             showAppError("map", R.string.map_unavailable);
             return;
@@ -337,6 +355,117 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void showKeyTest() {
+        if (isFinishing() || isDestroyed() || keyDialog != null) return;
+        WheelKeyLog log = new WheelKeyLog();
+        String intro = getString(R.string.keys_intro);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.keys_title)
+                .setMessage(intro)
+                .setNegativeButton(R.string.adb_close, null)
+                .create();
+        dialog.setOnDismissListener(ignored -> keyDialog = null);
+        // Nothing is consumed: the test must also show what the system does with the same press.
+        dialog.setOnKeyListener((ignored, keyCode, event) -> {
+            if (keyCode == KeyEvent.KEYCODE_BACK) return false;
+            boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+            if (!down && event.getAction() != KeyEvent.ACTION_UP) return false;
+            if (log.key(keyCode, KeyEvent.keyCodeToString(keyCode), event.getScanCode(), down,
+                    event.getRepeatCount(), event.getEventTime())) {
+                Log.i("WheelKeys", (down ? "down " : "up ") + keyCode + " scan " + event.getScanCode());
+                dialog.setMessage(intro + "\n\n" + log.text());
+            }
+            return false;
+        });
+        keyDialog = dialog;
+        dialog.show();
+        View decor = dialog.getWindow() != null ? dialog.getWindow().getDecorView() : null;
+        if (decor != null) {
+            boolean[] focused = {true};
+            decor.getViewTreeObserver().addOnWindowFocusChangeListener(hasFocus -> {
+                if (hasFocus == focused[0] || !dialog.isShowing()) return;
+                focused[0] = hasFocus;
+                log.note(getString(hasFocus ? R.string.keys_focus_back : R.string.keys_focus_lost));
+                dialog.setMessage(intro + "\n\n" + log.text());
+            });
+        }
+    }
+
+    private void showMicTest() {
+        if (isFinishing() || isDestroyed() || micDialog != null) return;
+        final short[][] recorded = {null};
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.mic_title)
+                .setMessage(R.string.mic_intro)
+                .setNegativeButton(R.string.adb_close, null)
+                .setNeutralButton(R.string.mic_play, null)
+                .setPositiveButton(R.string.mic_start, null)
+                .create();
+        dialog.setOnDismissListener(ignored -> micDialog = null);
+        micDialog = dialog;
+        dialog.show();
+        View play = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+        View start = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        play.setEnabled(false);
+        start.setOnClickListener(ignored -> {
+            if (micBusy) return;
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC_PERMISSION);
+                return;
+            }
+            micBusy = true;
+            start.setEnabled(false);
+            play.setEnabled(false);
+            recorded[0] = null;
+            dialog.setMessage(getString(R.string.mic_recording));
+            diagnostics.execute(() -> {
+                MicTest.Recording result = MicTest.record();
+                String text = micReport(result);
+                Log.i("MicTest", text.replace('\n', ' '));
+                runOnUiThread(() -> {
+                    micBusy = false;
+                    if (!dialog.isShowing()) return;
+                    recorded[0] = result.samples();
+                    dialog.setMessage(text);
+                    start.setEnabled(true);
+                    play.setEnabled(result.samples() != null);
+                });
+            });
+        });
+        play.setOnClickListener(ignored -> {
+            short[] samples = recorded[0];
+            if (micBusy || samples == null) return;
+            micBusy = true;
+            start.setEnabled(false);
+            play.setEnabled(false);
+            dialog.setTitle(R.string.mic_playing);
+            diagnostics.execute(() -> {
+                boolean played = MicTest.play(samples);
+                runOnUiThread(() -> {
+                    micBusy = false;
+                    if (!dialog.isShowing()) return;
+                    dialog.setTitle(R.string.mic_title);
+                    if (!played) Toast.makeText(this, R.string.mic_play_failed, Toast.LENGTH_SHORT).show();
+                    start.setEnabled(true);
+                    play.setEnabled(true);
+                });
+            });
+        });
+    }
+
+    private String micReport(MicTest.Recording result) {
+        if (result.samples() == null) return getString(R.string.mic_failed, result.source());
+        MicTest.Level level = result.level();
+        int verdict = switch (level.verdict()) {
+            case SILENT -> R.string.mic_silent;
+            case QUIET -> R.string.mic_quiet;
+            case CLIPPED -> R.string.mic_clipped;
+            case GOOD -> R.string.mic_good;
+        };
+        return getString(R.string.mic_result, result.source(), level.peakPercent(), level.rmsText(),
+                getString(verdict));
+    }
+
     private void commandClimate(Function<BydClimate, BydClimate.CommandResult> command) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) return;
@@ -371,6 +500,11 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public String vehicleStatus() {
             return telemetry.statusSnapshot();
+        }
+
+        @JavascriptInterface
+        public String vehicleHealth() {
+            return telemetry.healthSnapshot();
         }
 
         @JavascriptInterface
@@ -439,6 +573,16 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void showMicTest() {
+            runOnUiThread(MainActivity.this::showMicTest);
+        }
+
+        @JavascriptInterface
+        public void showKeyTest() {
+            runOnUiThread(MainActivity.this::showKeyTest);
+        }
+
+        @JavascriptInterface
         public void openDiAuto() {
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) MainActivity.this.openDiAuto(true);
@@ -477,6 +621,21 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String offlineMap() {
+            return offlineTiles.infoJson();
+        }
+
+        @JavascriptInterface
+        public String mapUpdateStatus() {
+            return mapUpdater.statusJson();
+        }
+
+        @JavascriptInterface
+        public void updateMap() {
+            mapUpdater.updateNow();
+        }
+
+        @JavascriptInterface
         public String locationSnapshot() {
             return location.snapshotJson();
         }
@@ -501,10 +660,10 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void openMap(String provider, String query, double lat, double lon) {
+        public void openMap(String query, double lat, double lon) {
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) {
-                    MainActivity.this.openMap(provider, query, lat, lon);
+                    MainActivity.this.openMap(query, lat, lon);
                 }
             });
         }

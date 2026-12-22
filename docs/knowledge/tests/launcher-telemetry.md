@@ -21,7 +21,7 @@ sources:
 
 Paket `uz.bydauto.launcher` 0.2.0, minimal API 29. `assembleDebug`, `lintDebug`, APK imzosi va `zipalign` tekshiruvi o‘tdi. 0.1.0 ustiga yangilash sinovdan o‘tdi. SHA-256 `31b4eb0b5fda342d46523646b3040e6e13c82d4b262f349510e5f20ffb806e66`.[^apk]
 
-Ilova zavod SDK getterlarini oldingi planda taxminan har 5 soniyada o‘qiydi. Panoptes bu getterlar uchun tadqiqot manbasi. APK’da uning ilovasi, daemoni yoki HTTP ulanishi ishlatilmaydi. BYD bildirgan SOH va qolgan energiyadan hisoblangan sig‘im alohida ko‘rsatiladi. [Manbalar va birliklar](../integrations/vehicle-interface.md#launcher-02-uchun-byd-telemetriyasi).[^methods][^parser]
+Ilova zavod SDK getterlarini oldingi planda guruhlab o‘qiydi: tezlik va uzatma taxminan har 1 soniyada, iqlim, eshik va oynalar 3, batareya va zaryad 5, trip va SOH 20, shina va boshqa sekin qiymatlar 30 soniyada. Avtomobil sekin javob bersa, oraliqlar uzayadi; haqiqiy vaqtlar har daqiqada logga (`poll …`, `slow read …`) yoziladi. Bu jadval `0.4.5` da qo‘shilgan, qurilmada sinov kutilmoqda. Panoptes bu getterlar uchun tadqiqot manbasi. APK’da uning ilovasi, daemoni yoki HTTP ulanishi ishlatilmaydi. BYD bildirgan SOH va qolgan energiyadan hisoblangan sig‘im alohida ko‘rsatiladi. [Manbalar va birliklar](../integrations/vehicle-interface.md#launcher-02-uchun-byd-telemetriyasi).[^methods][^parser]
 
 | Muhit | Natija |
 | --- | --- |

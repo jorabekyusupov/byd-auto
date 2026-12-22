@@ -45,12 +45,9 @@ final class AppCatalog {
         return pm.getLaunchIntentForPackage(packageName) != null;
     }
 
-    String resolveMapPackage(String preferredProvider) {
-        boolean wantMaps = "maps".equals(preferredProvider);
-        String primary = wantMaps ? YANDEX_MAPS : YANDEX_NAVI;
-        String secondary = wantMaps ? YANDEX_NAVI : YANDEX_MAPS;
-        if (isInstalled(primary)) return primary;
-        if (isInstalled(secondary)) return secondary;
+    String resolveMapPackage() {
+        if (isInstalled(YANDEX_NAVI)) return YANDEX_NAVI;
+        if (isInstalled(YANDEX_MAPS)) return YANDEX_MAPS;
         if (isInstalled(GOOGLE_MAPS)) return GOOGLE_MAPS;
         return null;
     }
@@ -67,8 +64,8 @@ final class AppCatalog {
         return null;
     }
 
-    Intent buildMapLaunchIntent(String preferredProvider, String query, double lat, double lon) {
-        String pkg = resolveMapPackage(preferredProvider);
+    Intent buildMapLaunchIntent(String query, double lat, double lon) {
+        String pkg = resolveMapPackage();
         if (pkg == null) return null;
 
         String uriText = buildMapRouteUri(pkg, query, lat, lon);

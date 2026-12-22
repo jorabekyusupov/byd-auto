@@ -5,7 +5,9 @@ import android.util.Log;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.text.NumberFormat;
@@ -17,7 +19,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.regex.Pattern;
 
 /**
  * Stage 1 read-only BYD SDK capability audit for physical DiLink 3.0 devices.
@@ -48,6 +52,35 @@ final class BydSdkProbe {
     static final String LIGHT_GET = "android.permission.BYDAUTO_LIGHT_GET";
     static final String OTA = "android.hardware.bydauto.ota.BYDAutoOtaDevice";
     static final String OTA_GET = "android.permission.BYDAUTO_OTA_GET";
+
+    private static final int STATISTIC_DEVICE_TYPE = 1014;
+    private static final int MAX_DETAILS = 80;
+    private static final int MAX_TEXT = 400;
+    /** Fixed read-only query: only issue and service rows, never the rest of the provider. */
+    static final String CAR_STATUS_COMMAND =
+            "content query --uri content://com.byd.carStatusProvider/car_status 2>&1"
+                    + " | grep -E 'key=car_status_(issue|maintenance)|Exception|Error' | head -c 1500;"
+                    + " echo; pm path com.byd.diagnosticinfo";
+    private static final Pattern STATISTIC_DETAIL = Pattern.compile(
+            "^STATISTIC_.*(CELL|VOLT|TEMP|CURRENT|INSULAT|AVAIL)");
+    /** Wanted alarms. Their Song Plus ids are unknown, so they are found by name and never guessed. */
+    static final List<String> ALARM_NAMES = List.of(
+            "GB_LEAKAGE_ALARM", "GB_VOLTAGE_UNBALANCE_ALARM", "GB_WATE_TEMP_ALARM");
+    /** The same signals under other spellings, for example POWER_VOLTAGE_UNBALANCED_ALARM_CAN0. */
+    static final Pattern ALARM_FIELD = Pattern.compile("LEAKAGE|UNBALANCE|WATER?_TEMP");
+    private static final Pattern FAULT_FIELD = Pattern.compile("DTC|FAULT|MALFUNCTION|TROUBLE|FAILURE");
+    private static final Pattern DETAIL_GETTER = Pattern.compile(
+            "Cell|Volt|Temp|Current(?!Speed)|Insulat|Fault|Malfunction|Dtc|DTC|Health");
+    private static final String[][] DETAIL_DEVICES = {
+            {BydTelemetry.STATISTIC, BydTelemetry.STATISTIC_GET},
+            {BydTelemetry.POWER, BydTelemetry.POWER_GET},
+            {BydTelemetry.VEHICLE_HEALTH, BydTelemetry.VEHICLE_HEALTH_GET},
+            {CHARGING, CHARGING_GET},
+            {ENERGY, ENERGY_GET},
+            {BODYWORK, BODYWORK_GET},
+            {"android.hardware.bydauto.sensor.BYDAutoSensorDevice", "android.permission.BYDAUTO_SENSOR_GET"},
+            {"android.hardware.bydauto.engine.BYDAutoEngineDevice", "android.permission.BYDAUTO_ENGINE_GET"},
+    };
 
     private static final Set<String> TARGET_SETTERS = Set.of(
             "setAcWindLevel",
@@ -172,6 +205,13 @@ final class BydSdkProbe {
         controls.add(call0("Energy.getEnergyMode", energyDev, "getEnergyMode"));
         sections.put("Kengaytirilgan Iqlim va Sozlamalar (getterlar)", controls);
 
+        sections.put("Song Plus diagnostika maydonlari", diagnosticFields(sdk));
+        sections.put("Nosozliklar (faqat o‘qish)", faults(instrument, gearbox, charging, ota));
+        sections.put("Ogohlantirish signallari (nomi bo‘yicha)", alarms(sdk));
+        sections.put("BYD tizim holati (ADB)", carStatus());
+        sections.put("Batareya tafsilotlari (yacheyka, harorat, kuchlanish)", batteryDetails(sdk, statistic));
+        sections.put("Nosozlikka oid maydon nomlari (o‘qilmadi)", faultFields());
+
         // 6. Reflection-only setter signature discovery (ZERO invocations!)
         Map<String, List<String>> setters = new LinkedHashMap<>();
         inspectSetters("AC", BydClimate.AC, setters);
@@ -183,6 +223,173 @@ final class BydSdkProbe {
         inspectGetters("VehicleHealth", BydTelemetry.VEHICLE_HEALTH, setters);
 
         return new Report(sections, setters);
+    }
+
+    /** Looks for cell and pack values whose names differ between firmware versions. Reads only. */
+    private static List<Entry> batteryDetails(BydSdk sdk, BydSdk.Device statistic) {
+        List<Entry> found = new ArrayList<>();
+        featureIds(STATISTIC_DETAIL, "", "$Statistic", "$Instrument").forEach((name, id) -> {
+            if (found.size() < MAX_DETAILS) found.add(feature(name, statistic, STATISTIC_DEVICE_TYPE, id));
+        });
+        for (String[] target : DETAIL_DEVICES) {
+            Class<?> type;
+            try {
+                type = Class.forName(target[0]);
+            } catch (ClassNotFoundException | LinkageError missing) {
+                continue;
+            }
+            BydSdk.Device device = sdk.device(target[0], target[1]);
+            for (String name : detailGetters(type)) {
+                if (found.size() < MAX_DETAILS) found.add(call0(type.getSimpleName() + "." + name, device, name));
+            }
+        }
+        return found;
+    }
+
+    /** Numeric getters without arguments; text is skipped because it can identify the car. */
+    static Set<String> detailGetters(Class<?> type) {
+        Set<String> names = new TreeSet<>();
+        for (Method method : type.getMethods()) {
+            Class<?> result = method.getReturnType();
+            if (result.isArray()) result = result.getComponentType();
+            if (method.getParameterCount() == 0 && result.isPrimitive() && result != void.class
+                    && method.getName().startsWith("get")
+                    && DETAIL_GETTER.matcher(method.getName()).find()) {
+                names.add(method.getName());
+            }
+        }
+        return names;
+    }
+
+    private static Entry feature(String label, BydSdk.Device device, int type, int id) {
+        BydSdk.Reply reply = readFeature(device, type, id);
+        return new Entry(label, reply.state(), reply.isOk() ? formatValue(reply.value()) : null);
+    }
+
+    private static BydSdk.Reply readFeature(BydSdk.Device device, int type, int id) {
+        return device.call("get", new Class<?>[]{int.class, int.class}, type, id);
+    }
+
+    private static List<Entry> diagnosticFields(BydSdk sdk) {
+        List<Entry> found = new ArrayList<>();
+        double high = Double.NaN;
+        double low = Double.NaN;
+        for (DiagnosticField field : DiagnosticField.ALL) {
+            DiagnosticField.Id id = field.resolve();
+            BydSdk.Reply reply = field.read(sdk, id.value());
+            double raw = reply.asDouble();
+            if (field == DiagnosticField.CELL_HIGH) high = field.convert(raw);
+            if (field == DiagnosticField.CELL_LOW) low = field.convert(raw);
+            String label = field.title() + " · " + field.name() + " 0x" + Integer.toHexString(id.value())
+                    + (id.named() ? "" : " (nomi yo‘q, zaxira raqam)");
+            found.add(new Entry(label, reply.state(), reply.isOk() ? field.describe(raw) : null));
+        }
+        String spread = DiagnosticField.cellSpread(high, low);
+        found.add(new Entry("Yacheykalar farqi", spread != null ? BydSdk.State.OK : BydSdk.State.NO_DATA, spread));
+        return found;
+    }
+
+    /** What the car itself reports as faulty. The meaning of each number is not confirmed yet. */
+    private static List<Entry> faults(BydSdk.Device instrument, BydSdk.Device gearbox,
+                                      BydSdk.Device charging, BydSdk.Device ota) {
+        List<Entry> found = new ArrayList<>();
+        found.add(call0("Instrument.getABSFaultWarningLight", instrument, "getABSFaultWarningLight"));
+        found.add(call0("Instrument.getSRSFaultWarningLight", instrument, "getSRSFaultWarningLight"));
+        found.add(call0("Gearbox.getBrakeFluidLevel", gearbox, "getBrakeFluidLevel"));
+        found.add(call0("Charging.getChargerFaultState", charging, "getChargerFaultState"));
+        found.add(call0("Instrument.getMalfunctionList", instrument, "getMalfunctionList"));
+        found.add(call0("Instrument.getMalfunctionInfos", instrument, "getMalfunctionInfos"));
+        found.add(call0("Ota.getFaultCodeInfo", ota, "getFaultCodeInfo"));
+        return found;
+    }
+
+    private static List<Entry> alarms(BydSdk sdk) {
+        Map<String, Integer> ids = featureIds(ALARM_FIELD, "", "$Gb", "$Power", "$Instrument", "$Statistic", "$Engine");
+        List<Entry> found = new ArrayList<>();
+        for (String name : ALARM_NAMES) {
+            if (!ids.containsKey(name)) found.add(new Entry(name, BydSdk.State.OK, "bu nom SDK’da yo‘q"));
+        }
+        ids.forEach((name, id) -> {
+            if (found.size() >= MAX_DETAILS) return;
+            String label = name + " 0x" + Integer.toHexString(id);
+            if (name.startsWith("GB_")) {
+                found.add(feature(label, sdk.device(DiagnosticField.GB, DiagnosticField.GB_GET), 1039, id));
+            } else if (name.startsWith("POWER_")) {
+                found.add(feature(label, sdk.device(BydTelemetry.POWER, BydTelemetry.POWER_GET), 1005, id));
+            } else if (name.startsWith("INSTRUMENT_")) {
+                found.add(feature(label, sdk.device(BydTelemetry.INSTRUMENT, BydTelemetry.INSTRUMENT_GET), 1007, id));
+            } else if (name.startsWith("STATISTIC_")) {
+                found.add(feature(label, sdk.device(BydTelemetry.STATISTIC, BydTelemetry.STATISTIC_GET),
+                        STATISTIC_DEVICE_TYPE, id));
+            } else {
+                found.add(new Entry(label, BydSdk.State.OK, "o‘qilmadi"));
+            }
+        });
+        return found;
+    }
+
+    static List<Entry> carStatus() {
+        LoopbackAdb.Result result = LoopbackAdb.exec(CAR_STATUS_COMMAND);
+        if (result.status() != LoopbackAdb.Status.CONNECTED) {
+            return List.of(new Entry("car_status", BydSdk.State.NO_DATA, null));
+        }
+        return carStatusEntries(result.details());
+    }
+
+    static List<Entry> carStatusEntries(String output) {
+        List<Entry> found = new ArrayList<>();
+        boolean viewer = false;
+        for (String line : output.split("\\R")) {
+            String text = line.trim();
+            if (text.isEmpty()) continue;
+            if (text.startsWith("package:")) {
+                viewer = true;
+                continue;
+            }
+            int key = text.indexOf("key=");
+            int value = text.indexOf(", value=", Math.max(key, 0));
+            if (key >= 0 && value > key) {
+                found.add(new Entry(text.substring(key + 4, value), BydSdk.State.OK,
+                        shorten(text.substring(value + ", value=".length()))));
+            } else {
+                found.add(new Entry("car_status", BydSdk.State.OK, shorten(text)));
+            }
+        }
+        if (found.isEmpty()) found.add(new Entry("car_status", BydSdk.State.NO_DATA, null));
+        found.add(new Entry("com.byd.diagnosticinfo", BydSdk.State.OK, viewer ? "bor" : "yo‘q"));
+        return found;
+    }
+
+    private static String shorten(String text) {
+        return text.length() <= MAX_TEXT ? text : text.substring(0, MAX_TEXT) + "…";
+    }
+
+    /** Names only: they show whether this firmware knows trouble codes at all. */
+    private static List<Entry> faultFields() {
+        List<Entry> found = new ArrayList<>();
+        featureIds(FAULT_FIELD, "", "$Statistic", "$Instrument").forEach((name, id) -> {
+            if (found.size() < MAX_DETAILS) {
+                found.add(new Entry(name, BydSdk.State.OK, "0x" + Integer.toHexString(id)));
+            }
+        });
+        return found;
+    }
+
+    private static Map<String, Integer> featureIds(Pattern wanted, String... groups) {
+        Map<String, Integer> ids = new TreeMap<>();
+        for (String suffix : groups) {
+            try {
+                for (Field field : Class.forName("android.hardware.bydauto.BYDAutoFeatureIds" + suffix).getFields()) {
+                    if (field.getType() == int.class && Modifier.isStatic(field.getModifiers())
+                            && wanted.matcher(field.getName()).find()) {
+                        ids.put(field.getName(), field.getInt(null));
+                    }
+                }
+            } catch (ReflectiveOperationException | LinkageError missing) {
+                // Not every firmware has the nested classes.
+            }
+        }
+        return ids;
     }
 
     private static void inspectGetters(String label, String className, Map<String, List<String>> out) {
@@ -319,7 +526,7 @@ final class BydSdkProbe {
         if (value instanceof byte[] arr) return "bytes[" + arr.length + "]";
         Double num = BydSdk.asNumber(value);
         if (num != null) return formatNumber(num);
-        return String.valueOf(value);
+        return shorten(String.valueOf(value));
     }
 
     private static String formatNumber(double value) {

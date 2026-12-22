@@ -15,6 +15,28 @@
     <string name="map_failed">Xarita ilovasini ochib bo‘lmadi.</string>
     <string name="app_launch_failed">Tanlangan ilovani ochib bo‘lmadi.</string>
     <string name="media_listener_label">BYD Launcher media ma’lumotlari</string>
+    <string name="mic_title">Mikrofon sinovi</string>
+    <string name="mic_intro">Launcher mikrofonni 5 soniya yozadi, ovoz darajasini ko‘rsatadi va yozuvni qayta eshittiradi. “Yozish”ni bosib, odatdagi ovozda gapiring, masalan: “Konditsionerni yoq, haroratni yigirma ikki qil”.</string>
+    <string name="mic_start">Yozish</string>
+    <string name="mic_play">Eshitish</string>
+    <string name="mic_recording">Yozilmoqda… 5 soniya gapiring.</string>
+    <string name="mic_playing">Yozuv eshittirilmoqda…</string>
+    <string name="mic_denied">Mikrofonga ruxsat berilmadi. “Yozish”ni yana bosib, Android oynasida ruxsat bering.</string>
+    <string name="mic_failed">Mikrofonni ochib bo‘lmadi (%1$s). Tizim uni begona ilovaga bermayotgan bo‘lishi mumkin.</string>
+    <string name="mic_result">Manba: %1$s · 16 kHz
+Eng baland daraja: %2$d%%
+O‘rtacha daraja: %3$s dB
+
+%4$s</string>
+    <string name="mic_silent">Natija: jimlik. Mikrofon ochildi, lekin ovoz kelmadi. Tizim uni to‘sayotgan yoki boshqa ilova band qilgan bo‘lishi mumkin.</string>
+    <string name="mic_quiet">Natija: ovoz juda past. Balandroq gapirib, yana sinab ko‘ring.</string>
+    <string name="mic_clipped">Natija: ovoz haddan tashqari baland, yozuv buzilgan.</string>
+    <string name="mic_good">Natija: ovoz yetarli. “Eshitish”ni bosib, so‘zlar aniq eshitilishini tekshiring.</string>
+    <string name="mic_play_failed">Yozuvni eshittirib bo‘lmadi.</string>
+    <string name="keys_title">Rul tugmalari sinovi</string>
+    <string name="keys_intro">Shu oyna ochiq turganda rul tugmalarini birma-bir bosing: avval qisqa, keyin uzoq. Launcherga yetib kelgan har bir bosish pastda chiqadi. Hech narsa chiqmasa, tizim o‘sha tugmani ilovaga bermayapti.</string>
+    <string name="keys_focus_lost">Boshqa oyna ochildi (masalan, BYD yordamchisi)</string>
+    <string name="keys_focus_back">Launcher oynasi qaytdi</string>
     <string name="adb_title">ADB diagnostikasi</string>
     <string name="adb_intro">Launcher mahalliy ADB xizmati va BYD SDK qiymatlarini tekshiradi. Android tasdiqlash oynasini ko‘rsatsa, Launcher kalitiga ruxsat bering.</string>
     <string name="adb_start">Tekshirish</string>

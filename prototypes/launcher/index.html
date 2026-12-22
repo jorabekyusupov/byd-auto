@@ -550,7 +550,19 @@
       <button type="button" class="sim-chip" id="sim-smog-mode" aria-pressed="false">Yuqori <span translate="no">PM2.5</span> (112)</button>
     </div>
 
+    <button class="wide-action" type="button" data-dialog="health"><span>Diagnostika</span><span class="icon" aria-hidden="true">chevron_right</span></button>
     <p class="sheet-note" id="vehicle-source-info">Namuna ma’lumotlari. BYD SDK: <span translate="no">TyreDevice</span>, <span translate="no">PM2p5Device</span>, <span translate="no">BodyworkDevice</span>, <span translate="no">SettingDevice</span>, <span translate="no">InstrumentDevice</span>.</p>
+  </dialog>
+
+  <!-- Avtomobil qiymatlaridan umumiy xulosa. DTC kodlari o‘qilmaydi. -->
+  <dialog id="health-dialog" class="sheet health-sheet" aria-labelledby="health-title">
+    <header class="sheet-heading">
+      <h2 id="health-title"><svg class="svg-icon health-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6h5"></path></svg>Diagnostika</h2>
+      <button class="icon-button" type="button" data-close aria-label="Yopish"><span class="icon" aria-hidden="true">close</span></button>
+    </header>
+    <p class="health-summary" id="health-summary" data-tone="muted" role="status">Avtomobil qiymatlari o‘qilmoqda…</p>
+    <div class="health-grid" id="health-grid"></div>
+    <p class="sheet-note" id="health-note"></p>
   </dialog>
 
   <dialog id="destinations-dialog" class="sheet" aria-labelledby="destinations-title">
@@ -624,6 +636,7 @@
     <div class="apps-list">
       <button type="button" data-dialog="vehicle"><span class="icon" aria-hidden="true">electric_car</span><span>Avtomobil holati va boshqaruv</span></button>
       <button type="button" data-dialog="climate"><span class="icon" aria-hidden="true">ac_unit</span><span>Iqlim boshqaruvi</span></button>
+      <button type="button" data-dialog="health"><svg class="svg-icon health-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6h5"></path></svg><span>Diagnostika</span></button>
       <button type="button" data-dialog="analytics"><span class="analytics-icon" aria-hidden="true"></span><span>Avto analitikasi</span></button>
       <button type="button" data-service="map"><span class="icon" aria-hidden="true">map</span><span id="apps-map-label">Yandex Navigator</span></button>
       <button type="button" data-service="music"><span class="icon" aria-hidden="true">music_note</span><span translate="no">Yandex Music</span></button>
@@ -648,18 +661,26 @@
         <label><input type="radio" name="theme" value="light"><span><span class="icon" aria-hidden="true">light_mode</span>Kun</span></label>
       </div>
     </fieldset>
-    <fieldset>
-      <legend>Xarita ilovasi</legend>
-      <div class="segmented">
-        <label><input type="radio" name="provider" value="navigator" checked><span translate="no">Yandex Navigator</span></label>
-        <label><input type="radio" name="provider" value="maps"><span translate="no">Yandex Maps</span></label>
+    <fieldset id="map-source-setting" hidden>
+      <legend>Bosh ekran xaritasi</legend>
+      <div class="segmented segmented-3">
+        <label><input type="radio" name="mapSource" value="auto" checked><span>Avto</span></label>
+        <label><input type="radio" name="mapSource" value="offline"><span>Offline</span></label>
+        <label><input type="radio" name="mapSource" value="yandex"><span translate="no">Yandex</span></label>
       </div>
+      <button class="wide-action" id="map-update" type="button" hidden>
+        <span>Offline xaritani yangilash</span>
+        <span class="icon" aria-hidden="true">chevron_right</span>
+      </button>
+      <p class="sheet-note map-update-note" id="map-update-note" role="status" hidden></p>
     </fieldset>
     <button class="wide-action" id="notification-access-btn" type="button" hidden>
       <span id="notification-access-label">Musiqa metama’lumotlari (Ruxsat berish)</span>
       <span class="icon" aria-hidden="true">chevron_right</span>
     </button>
     <button class="wide-action" id="adb-diagnostics" type="button" hidden><span>ADB diagnostikasi</span><span class="icon" aria-hidden="true">chevron_right</span></button>
+    <button class="wide-action" id="mic-test" type="button" hidden><span>Mikrofon sinovi</span><span class="icon" aria-hidden="true">chevron_right</span></button>
+    <button class="wide-action" id="key-test" type="button" hidden><span>Rul tugmalari sinovi</span><span class="icon" aria-hidden="true">chevron_right</span></button>
   </dialog>
 
   <dialog id="service-dialog" class="sheet" aria-labelledby="service-title">

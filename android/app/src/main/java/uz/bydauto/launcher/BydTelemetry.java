@@ -22,7 +22,7 @@ final class BydTelemetry {
 
     private static final int STATISTIC_DEVICE_TYPE = 1014;
     private static final int INSTRUMENT_DEVICE_TYPE = 1007;
-    private static final int BATTERY_HEALTH_INDEX_FALLBACK = 0x44400028;
+    private static final int BATTERY_HEALTH_INDEX_FALLBACK = 0x44400828; // Song Plus, DiLink 3.0
     private static final int TOTAL_MILEAGE_ACCURACY_FALLBACK = 0x3D9AA024;
     private static final int MAINTENANCE_MILEAGE_FALLBACK = 0x4C800028;
     private static final double MILES_TO_KM = 1.609344;
@@ -37,15 +37,26 @@ final class BydTelemetry {
         this.sdk = BydSdk.get(context);
     }
 
+    /** Everything at once, for diagnostics. */
     Result read() {
+        Result core = readCore();
+        Result mileage = readMileage();
+        Map<String, TelemetryReading> readings = new HashMap<>(core.readings());
+        readings.putAll(mileage.readings());
+        Map<String, Check> checks = new LinkedHashMap<>(core.checks());
+        checks.putAll(mileage.checks());
+        String status = core.status().equals("ready") || mileage.readings().isEmpty() ? core.status() : "ready";
+        return new Result(status, core.sampledAt(), readings, checks);
+    }
+
+    /** Charge, range and odometer: what changes while driving. */
+    Result readCore() {
         long now = System.currentTimeMillis();
         Map<String, TelemetryReading> readings = new HashMap<>();
         Map<String, Check> checks = new LinkedHashMap<>();
         BydSdk.Device statistic = sdk.device(STATISTIC, STATISTIC_GET);
         BydSdk.Device instrument = sdk.device(INSTRUMENT, INSTRUMENT_GET);
         BydSdk.Device power = sdk.device(POWER, POWER_GET);
-        BydSdk.Device vehicleHealth = sdk.device(VEHICLE_HEALTH, VEHICLE_HEALTH_GET);
-        BydSdk.Device bodywork = sdk.device(BydSdkProbe.BODYWORK, BydSdkProbe.BODYWORK_GET);
 
         double soc = getter(checks, statistic, "Statistic", "getElecPercentageValue");
         if (!(soc >= 0 && soc <= 100)
@@ -54,8 +65,7 @@ final class BydTelemetry {
         }
         put(readings, "socPct", soc, now);
 
-        double unit = getter(checks, instrument, "Instrument", "getMileageUnit");
-        double factor = unit == 0 || unit == 2 ? MILES_TO_KM : 1;
+        double factor = distanceFactor(checks, instrument);
         put(readings, "estimatedRangeKm",
                 getter(checks, statistic, "Statistic", "getElecDrivingRangeValue") * factor, now);
         double rawOdometer = getter(checks, statistic, "Statistic", "getTotalMileageValue");
@@ -67,18 +77,7 @@ final class BydTelemetry {
             double exact = Double.isFinite(odoAccuracy) ? round1(odoKm + odoAccuracy * factor) : odoKm;
             put(readings, "odometerExactKm", exact, now);
         }
-        put(readings, "maintenanceKm", maintenanceMileage(checks, instrument) * factor, now);
-        put(readings, "trip1Km", trip(checks, statistic, 0) * factor, now);
-        put(readings, "trip2Km", trip(checks, statistic, 1) * factor, now);
-
-        double oemSoh = batteryHealth(checks, statistic, vehicleHealth);
-        put(readings, "oemSohPct", oemSoh, now);
-        if (oemSoh >= 50 && oemSoh <= 110) {
-            TelemetryReading.put(readings, "oemCapacityKwh",
-                    round1(SONG_PLUS_EV_NOMINAL_KWH * oemSoh / 100.0), TelemetryReading.ESTIMATE, now);
-        }
-
-        readBatteryCapacity(checks, statistic, power, bodywork, soc, readings, now);
+        readBatteryCapacity(checks, statistic, power, soc, readings, now);
 
         String status = readings.isEmpty() ? switch (statistic.state()) {
             case SDK_MISSING -> "unavailable";
@@ -90,6 +89,46 @@ final class BydTelemetry {
             status = "denied";
         }
         return new Result(status, now, readings, checks);
+    }
+
+    /** Trip meters, service distance and battery health: they change slowly and take many calls. */
+    Result readMileage() {
+        long now = System.currentTimeMillis();
+        Map<String, TelemetryReading> readings = new HashMap<>();
+        Map<String, Check> checks = new LinkedHashMap<>();
+        BydSdk.Device statistic = sdk.device(STATISTIC, STATISTIC_GET);
+        BydSdk.Device instrument = sdk.device(INSTRUMENT, INSTRUMENT_GET);
+        BydSdk.Device vehicleHealth = sdk.device(VEHICLE_HEALTH, VEHICLE_HEALTH_GET);
+
+        double factor = distanceFactor(checks, instrument);
+        put(readings, "maintenanceKm", maintenanceMileage(checks, instrument) * factor, now);
+        put(readings, "trip1Km", trip(checks, statistic, 0) * factor, now);
+        put(readings, "trip2Km", trip(checks, statistic, 1) * factor, now);
+
+        double oemSoh = batteryHealth(checks, statistic, vehicleHealth);
+        put(readings, "oemSohPct", oemSoh, now);
+        if (oemSoh >= 50 && oemSoh <= 110) {
+            TelemetryReading.put(readings, "oemCapacityKwh",
+                    round1(SONG_PLUS_EV_NOMINAL_KWH * oemSoh / 100.0), TelemetryReading.ESTIMATE, now);
+        }
+        double rating = bodyworkCapacity(checks);
+        if (isAmpHours(rating)) put(readings, "factoryCapacityAh", rating, now);
+        return new Result(readings.isEmpty() ? "no_data" : "ready", now, readings, checks);
+    }
+
+    private static double distanceFactor(Map<String, Check> checks, BydSdk.Device instrument) {
+        double unit = getter(checks, instrument, "Instrument", "getMileageUnit");
+        return unit == 0 || unit == 2 ? MILES_TO_KM : 1;
+    }
+
+    /** Ah rating (50..350) on some firmware, remaining energy in 0.1 kWh on others. */
+    private double bodyworkCapacity(Map<String, Check> checks) {
+        return getter(checks, sdk.device(BydSdkProbe.BODYWORK, BydSdkProbe.BODYWORK_GET),
+                "Bodywork", "getBatteryCapacity");
+    }
+
+    private static boolean isAmpHours(double value) {
+        return value >= 50 && value <= 350;
     }
 
     /**
@@ -182,13 +221,9 @@ final class BydTelemetry {
         }
     }
 
-    private static void readBatteryCapacity(Map<String, Check> checks,
-                                            BydSdk.Device statistic,
-                                            BydSdk.Device power,
-                                            BydSdk.Device bodywork,
-                                            double soc,
-                                            Map<String, TelemetryReading> readings,
-                                            long now) {
+    private void readBatteryCapacity(Map<String, Check> checks, BydSdk.Device statistic,
+                                     BydSdk.Device power, double soc,
+                                     Map<String, TelemetryReading> readings, long now) {
         double remaining = getter(checks, power, "Power", "getBatteryRemainPowerEV");
         double capacity = estimateCapacity(remaining, soc);
         if (!Double.isFinite(capacity)) {
@@ -196,19 +231,11 @@ final class BydTelemetry {
             capacity = estimateCapacity(remaining, soc);
         }
 
-        // Also probe Bodywork.getBatteryCapacity() (Ah rating 50..350 or 0.1 kWh remaining fallback).
-        double rawBodyCap = getter(checks, bodywork, "Bodywork", "getBatteryCapacity");
-        if (Double.isFinite(rawBodyCap) && rawBodyCap > 0) {
-            boolean looksLikeAh = rawBodyCap >= 50 && rawBodyCap <= 350;
-            if (looksLikeAh) {
-                put(readings, "factoryCapacityAh", rawBodyCap, now);
-            } else if (!Double.isFinite(capacity)) {
-                double kwhFallback = rawBodyCap / 10.0;
-                double capFromBody = estimateCapacity(kwhFallback, soc);
-                if (Double.isFinite(capFromBody)) {
-                    remaining = kwhFallback;
-                    capacity = capFromBody;
-                }
+        if (!Double.isFinite(capacity)) {
+            double raw = bodyworkCapacity(checks);
+            if (raw > 0 && !isAmpHours(raw)) {
+                remaining = raw / 10.0;
+                capacity = estimateCapacity(remaining, soc);
             }
         }
 

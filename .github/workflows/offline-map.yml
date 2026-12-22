@@ -1,0 +1,28 @@
+name: Offline xarita
+
+on:
+  schedule:
+    - cron: "17 21 1 * *" # har oyning 2-sanasi, Toshkent vaqti bilan 02:17
+  workflow_dispatch:
+
+permissions:
+  contents: write # reliz fayllari uchun
+
+concurrency:
+  group: offline-map
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Xaritani yasash
+        run: ./tools/offline-map/build.sh uzbekistan country 11-14 both
+      - name: Relizga joylash
+        run: ./tools/offline-map/publish.sh uzbekistan

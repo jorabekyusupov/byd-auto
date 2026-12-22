@@ -14,10 +14,13 @@ final class LauncherAssets extends WebViewClient {
     private static final String HOST = "appassets.androidplatform.net";
     private static final String PREFIX = "/launcher/";
     static final String HOME_URL = "https://" + HOST + PREFIX + "index.html";
+    private static final String TILES = "tiles/";
     private final AssetManager assets;
+    private final OfflineTiles offlineTiles;
 
-    LauncherAssets(AssetManager assets) {
+    LauncherAssets(AssetManager assets, OfflineTiles offlineTiles) {
         this.assets = assets;
+        this.offlineTiles = offlineTiles;
     }
 
     @Override
@@ -33,6 +36,12 @@ final class LauncherAssets extends WebViewClient {
         if ("GET".equals(request.getMethod()) && "https".equals(uri.getScheme())
                 && HOST.equals(uri.getAuthority()) && path != null && path.startsWith(PREFIX)) {
             String file = path.substring(PREFIX.length());
+            if (file.startsWith(TILES)) {
+                byte[] tile = offlineTiles.read(file.substring(TILES.length()));
+                // Stored tiles are WebP and enlarged ones PNG; the image decoder checks the bytes itself.
+                return tile == null ? notFound()
+                        : new WebResourceResponse("image/webp", null, new ByteArrayInputStream(tile));
+            }
             String type = switch (file) {
                 case "index.html" -> "text/html";
                 case "launcher.css" -> "text/css";
@@ -53,6 +62,10 @@ final class LauncherAssets extends WebViewClient {
             // Allow live map tiles through WebView's native HTTPS stack and cache.
             return null;
         }
+        return notFound();
+    }
+
+    private static WebResourceResponse notFound() {
         return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found",
                 Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
     }

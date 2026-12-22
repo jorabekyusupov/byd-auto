@@ -71,6 +71,7 @@ final class BydSdk {
     private static final String TAG = "BydSdk";
     private static final Class<?>[] NO_PARAMETERS = new Class<?>[0];
     private static final long SHELL_STICKY_MS = 60_000L;
+    private static final long SLOW_READ_LOG_MS = 500L;
     private static final Map<String, Method> METHODS = new ConcurrentHashMap<>();
     private static final Set<String> MISSING_METHODS = ConcurrentHashMap.newKeySet();
 
@@ -191,6 +192,7 @@ final class BydSdk {
     private final ShellClient shell;
     private final Map<String, Device> devices = new ConcurrentHashMap<>();
     private final Map<String, Long> shellPreferredUntil = new ConcurrentHashMap<>();
+    private final ReadCooldown cooldown = new ReadCooldown();
     private volatile String lastTransport = "direct";
 
     private BydSdk(Context context, boolean useApplicationContext, boolean allowShell) {
@@ -312,28 +314,44 @@ final class BydSdk {
                 : callRead(device, method, parameterTypes, arguments);
     }
 
+    int pausedReads() {
+        return cooldown.count(monotonicMillis());
+    }
+
+    /** Lets a command read the current state and its result even if polling paused those reads. */
+    void resumePausedReads() {
+        cooldown.clear();
+    }
+
     /** Reads are idempotent, so a failed transport may be followed by the other one. */
     private Reply callRead(Device device, String method, Class<?>[] parameterTypes, Object[] arguments) {
         String callKey = device.className + '#' + method;
+        String readKey = callKey + Arrays.deepToString(arguments);
         long now = monotonicMillis();
+        if (cooldown.paused(readKey, now)) return new Reply(State.ERROR);
+        boolean shellFailed = false;
         if (shell != null && isShellPreferred(callKey, now)) {
-            Reply shellReply = shell.call(device.className, method, parameterTypes, arguments, false);
+            Reply shellReply = shellRead(device, method, parameterTypes, arguments, readKey);
             if (shellReply != null && shellReply.state != State.ERROR) {
                 shellPreferredUntil.put(callKey, now + SHELL_STICKY_MS);
                 lastTransport = "shell";
                 return shellReply;
             }
+            // The daemon answered with an error: asking it again would only repeat the wait.
+            shellFailed = shellReply != null;
             shellPreferredUntil.remove(callKey);
             // Fall through to direct when the daemon is unreachable or errored.
         }
 
         lastTransport = "direct";
         Reply receiver = direct.probe(device.className, device.permission);
+        long directStartedAt = monotonicMillis();
         Reply reply = receiver.isOk() ? invoke(receiver.value(), method, parameterTypes, arguments) : receiver;
+        noteRead(readKey, reply, directStartedAt);
         Reply result = reply;
-        if (shell != null && (!receiver.isOk() || reply.state == State.DENIED
+        if (shell != null && !shellFailed && (!receiver.isOk() || reply.state == State.DENIED
                 || reply.state == State.METHOD_MISSING || reply.state == State.ERROR)) {
-            Reply shellReply = shell.call(device.className, method, parameterTypes, arguments, false);
+            Reply shellReply = shellRead(device, method, parameterTypes, arguments, readKey);
             if (shellReply != null && useShellReply(reply, shellReply)) {
                 lastTransport = "shell";
                 result = shellReply;
@@ -347,6 +365,25 @@ final class BydSdk {
             invalidate(device.className);
         }
         return result;
+    }
+
+    private Reply shellRead(Device device, String method, Class<?>[] parameterTypes, Object[] arguments,
+                            String readKey) {
+        long startedAt = monotonicMillis();
+        Reply reply = shell.call(device.className, method, parameterTypes, arguments, false);
+        // Null means the daemon itself was unreachable, which says nothing about this sensor.
+        if (reply != null) noteRead(readKey, reply, startedAt);
+        return reply;
+    }
+
+    private void noteRead(String readKey, Reply reply, long startedAt) {
+        long now = monotonicMillis();
+        long took = now - startedAt;
+        boolean paused = reply.state == State.ERROR && cooldown.failed(readKey, took, now);
+        if (took >= SLOW_READ_LOG_MS) {
+            Log.w(TAG, "slow read " + readKey + ": " + took + " ms, " + reply.state
+                    + (paused ? ", paused for " + ReadCooldown.PAUSE_MS + " ms" : ""));
+        }
     }
 
     private Reply callWrite(Device device, String method, Class<?>[] parameterTypes, Object[] arguments) {

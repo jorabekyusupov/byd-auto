@@ -1,6 +1,6 @@
 # BYD Launcher APK
 
-2023-yilgi Champion’dan oldingi Song Plus EV, DiLink 3.0 / Android 10 uchun. Paket `uz.bydauto.launcher`, versiya `0.4.3` (`versionCode 17`), minimal API 29. Bosh ekran amaldagi HTML, CSS va assetlarni APK ichidan yuklaydi. Android Auto va BYD bosh ekrani tugmalari Android ilovalarini ochadi. Telemetriya, iqlim, rekuperatsiya va zaryad chegarasi BYD SDK orqali ulanadi. Chap panelda `LocationManager` GPS va Yandex plitalari bilan jonli xarita, o‘ngda Yandex Music `MediaSession` kartasi bor.
+2023-yilgi Champion’dan oldingi Song Plus EV, DiLink 3.0 / Android 10 uchun. Paket `uz.bydauto.launcher`, versiya `0.4.5` (`versionCode 19`), minimal API 29. Bosh ekran amaldagi HTML, CSS va assetlarni APK ichidan yuklaydi. Android Auto va BYD bosh ekrani tugmalari Android ilovalarini ochadi. Telemetriya, iqlim, rekuperatsiya va zaryad chegarasi BYD SDK orqali ulanadi. Chap panelda `LocationManager` GPS va Yandex plitalari bilan jonli xarita, o‘ngda Yandex Music `MediaSession` kartasi bor.
 
 ## Qurish va o‘rnatish
 
@@ -26,6 +26,36 @@ APK’ni BYD fayl menejeri orqali ham o‘rnatish mumkin. Ilovalar ro‘yxatidan
 
 Gradle prototip CSS’dagi `clamp()` chegaralaridan WebView 74 uchun media qoidalarini hosil qiladi. Tugmalar oralig‘i, musiqa muqovasi va xarita qatlamlari uchun moslik umumiy HTML va CSS’da saqlanadi.
 
+## Offline xarita
+
+Internet uzilganda bosh ekran xaritasi OpenStreetMap plitalariga o‘tadi, internet qaytganda Yandex’ga qaytadi. Rejim **Sozlamalar → Bosh ekran xaritasi** da tanlanadi: Avto, Offline yoki Yandex. Yandex plitalari saqlanmaydi.
+
+Xarita butun O‘zbekistonni qamraydi: zoom 11–14 hamma joyda, aholi yashaydigan joylarda 15–16, zich shaharlarda 17 gacha. Chuqurroq zoom’da oxirgi plita kattalashtiriladi.
+
+### Yangilanish
+
+- [GitHub Actions ishi](../.github/workflows/offline-map.yml) har oy yangi OSM ma’lumotidan xarita yasaydi va `offline-map` relizini yangilaydi. Uni Actions sahifasidan qo‘lda ham ishga tushirish mumkin.
+- Launcher ochiq turganda kuniga bir marta yangi versiyani tekshiradi va faqat **limitsiz (unmetered) Wi-Fi** da o‘zi yuklaydi. Telefon hotspot’i odatda limitli hisoblanadi, unda **Sozlamalar → Offline xaritani yangilash** tugmasi ishlatiladi. Mobil internetda yuklanmaydi.
+- Uzilgan yuklash keyingi safar o‘sha joydan davom etadi. SHA-256 va xarita tekshiruvidan o‘tmagan fayl o‘chiriladi, eski xarita qoladi.
+- Birinchi o‘rnatish ham shu yo‘l bilan bo‘ladi, ADB shart emas.
+
+### Qo‘lda yasash va ko‘chirish
+
+Docker kerak. Avval mashinadagi bo‘sh joyni tekshiring va Launcher’ni kamida bir marta oching:
+
+```sh
+adb shell df -h /sdcard
+cd tools/offline-map && ./build.sh uzbekistan country 11-14 both
+D=/sdcard/Android/data/uz.bydauto.launcher/files/maps
+for t in light dark; do
+  adb push .work/uzbekistan-$t.mbtiles $D/offline-$t.part &&
+  [ "$(adb shell stat -c %s $D/offline-$t.part | tr -d '\r')" = "$(wc -c < .work/uzbekistan-$t.mbtiles | tr -d ' ')" ] &&
+  adb shell mv $D/offline-$t.part $D/offline-$t.mbtiles
+done
+```
+
+Relizni Mac’dan yangilash: `./publish.sh uzbekistan` (`--dry-run` faqat fayllarni tayyorlaydi). Fayl yo‘q yoki buzuq bo‘lsa, xarita faqat Yandex bilan ishlaydi.
+
 ## DiAuto’dan qaytish
 
 1. Bosh ekrandagi **Android Auto** tugmasi o‘rnatilgan DiAuto’ni ochadi.
@@ -40,7 +70,13 @@ Android 10 emulyatoridagi natijalar va fizik DiLink’da qolgan testlar [APK sin
 
 Bosh ekranda SOC, qolgan masofa, taxminiy to‘liq sig‘im, ODO va Trip 1/2 chiqadi. **Batafsil** oynasi qo‘shimcha ravishda BYD bildirgan SOH, qolgan energiya va manba holatini ko‘rsatadi. Sig‘im uchun bir vaqtda o‘qilgan kWh va SOC talab qilinadi. Yetarli ma’lumot bo‘lsa, taxmin `qolgan energiya / (SOC / 100)` bo‘yicha hisoblanadi.
 
-Launcher avtomobil signalini oldingi planda har 5 soniyada o‘qiydi. `—` qiymat yetishmasligini, yulduzcha so‘nggi qiymat eskirganini bildiradi. Bu APK mahalliy BYD SDK ruxsatlariga tayanadi. BYD’ning imzo darajasidagi ruxsatlari oddiy debug imzo bilan berilmaydi; `BydSdk` SDK’ning Context darajasidagi tekshiruvini chetlab o‘tadi, lekin OS darajasidagi ruxsatni bermaydi. **Ruxsat yo‘q** yoki **Ulanmagan** holati ko‘rinsa, **Batafsil** oynasi sababni ko‘rsatadi. [Telemetriya sinovlari](../docs/knowledge/tests/launcher-telemetry.md)
+Launcher avtomobil signalini oldingi planda guruhlab o‘qiydi: tezlik va uzatma taxminan har 1 soniyada, iqlim, eshik va oynalar 3, batareya va zaryad 5, trip va SOH 20, shina va boshqa sekin qiymatlar 30 soniyada. **Diagnostika** oynasi shu qiymatlardan batareya, 12 V, shina, servis, kuzov va aloqa holatini baholaydi hamda kunlik o‘rtachalarni 180 kun saqlaydi; DTC kodlari o‘qilmaydi. Avtomobil sekin javob bersa, oraliqlar uzayadi; haqiqiy vaqtlar har daqiqada logga (`poll …`, `slow read …`) yoziladi. `—` qiymat yetishmasligini, yulduzcha so‘nggi qiymat eskirganini bildiradi. Bu APK mahalliy BYD SDK ruxsatlariga tayanadi. BYD’ning imzo darajasidagi ruxsatlari oddiy debug imzo bilan berilmaydi; `BydSdk` SDK’ning Context darajasidagi tekshiruvini chetlab o‘tadi, lekin OS darajasidagi ruxsatni bermaydi. **Ruxsat yo‘q** yoki **Ulanmagan** holati ko‘rinsa, **Batafsil** oynasi sababni ko‘rsatadi. [Telemetriya sinovlari](../docs/knowledge/tests/launcher-telemetry.md)
+
+ADB tekshiruvi hisobotida Song Plus diagnostika maydonlari ham bor: yacheyka kuchlanishi va harorati, batareya kuchlanishi, izolyatsiya, old motor va invertor harorati, nosozlik ro‘yxati hamda BYD `car_status`. Raqam avval SDK’dagi nomi bo‘yicha topiladi, bo‘lmasa DiLink 3.0 Song Plus raqami olinadi. O‘lchov birliklari boshqa modellardan olingan va mashinada tasdiqlanmagan, shuning uchun xom qiymat ham yoziladi. **Diagnostika** oynasi shu qiymatlarni har 30 soniyada o‘qib, “Tasdiqlanmagan” belgisi bilan, baho bermasdan ko‘rsatadi; qiymat kelmasa qator chiqmaydi.
+
+**Sozlamalar → Mikrofon sinovi** mikrofonni 5 soniya yozadi (16 kHz, avval `VOICE_RECOGNITION`, jim bo‘lsa `MIC` manbasi), eng baland va o‘rtacha darajani ko‘rsatadi va yozuvni qayta eshittiradi. Yozuv saqlanmaydi va hech qayerga yuborilmaydi. Bu ovozli boshqaruvdan oldingi tekshiruv: DiLink begona ilovaga mikrofon berishi hali tasdiqlanmagan.
+
+**Sozlamalar → Rul tugmalari sinovi** oynasi ochiq turganda Launcherga yetib kelgan tugma kodlarini, bosish davomiyligini va boshqa oyna ochilganini ko‘rsatadi. Bosishlar ushlab qolinmaydi, shuning uchun tizimning o‘z amali ham bajariladi.
 
 ### SDK ulanishi
 
