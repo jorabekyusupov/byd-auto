@@ -763,6 +763,17 @@ a { color: inherit; }
   white-space: nowrap;
 }
 .track p { margin-top: 4px; color: var(--muted); font-size: clamp(14px, 1.23vw, 24px); }
+.track .track-lyric {
+  overflow: hidden;
+  color: var(--text, inherit);
+  font-size: clamp(13px, 1.05vw, 20px);
+  font-weight: 650;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.online-setting { margin: 0 0 12px; padding: 0; border: 0; }
+.online-setting legend { margin-bottom: 8px; font-weight: 800; }
+.online-setting .segmented + .segmented { margin-top: 8px; }
 
 .seek {
   -webkit-appearance: none;
@@ -1217,6 +1228,22 @@ a { color: inherit; }
 
 /* BYD SDK extended controls & dialogs (Battery, Climate, Vehicle) */
 .segmented-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.segmented-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.speed-alert {
+  position: fixed;
+  top: clamp(10px, 1.6vh, 20px);
+  left: 50%;
+  z-index: 60;
+  transform: translateX(-50%);
+  padding: 12px 26px;
+  border: 2px solid var(--danger-edge);
+  border-radius: 999px;
+  background: var(--danger-bg);
+  color: var(--danger-text);
+  font-size: clamp(18px, 1.7vw, 30px);
+  font-weight: 800;
+  pointer-events: none;
+}
 
 .seg-btn, .ctrl-tile, .ctrl-row, .wide-toggle, .sim-chip, .color-swatch, .fan-bar {
   border: 1px solid transparent;
@@ -1315,6 +1342,22 @@ a { color: inherit; }
 }
 
 .health-card { padding: clamp(12px, 1.15vw, 18px); }
+
+.journal { margin-top: clamp(14px, 1.4vw, 22px); }
+.journal > h3 { margin: 0 0 10px; font-size: clamp(16px, 1.25vw, 23px); font-weight: 800; }
+.journal-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.journal-card { padding: clamp(12px, 1.15vw, 18px); }
+.journal-card h4 { margin: 0 0 8px; font-size: 1em; font-weight: 800; }
+.journal-list { margin: 0; padding: 0; list-style: none; }
+.journal-list li { padding: 8px 0; border-top: 1px solid var(--line, rgba(128, 128, 128, .25)); }
+.journal-list li:first-child { padding-top: 0; border-top: 0; }
+.journal-list strong { display: block; font-weight: 800; }
+.journal-list span { display: block; color: var(--muted); font-size: .84em; line-height: 1.4; }
+.journal-list .journal-empty { color: var(--muted); font-size: .9em; }
 .health-card .sub-card-head { margin-bottom: 8px; }
 .health-value { margin: 0; font-size: 1.12em; font-weight: 800; }
 .health-unconfirmed { margin: 10px 0 0; padding-top: 8px; border-top: 1px solid var(--line, currentColor); color: var(--muted); font-size: .78em; font-weight: 700; }
@@ -1785,6 +1828,27 @@ a { color: inherit; }
   pointer-events: none;
 }
 
+/* Yandex's own map widget, showing only its traffic layer over the tiles above. */
+.live-map-traffic {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
+  /* The launcher moves the map itself; the widget only follows. */
+  pointer-events: none;
+}
+
+/* The widget paints a placeholder grid where it has no base tiles; ours are underneath. */
+.live-map-traffic [class*="-map-bg"] {
+  background: none !important;
+}
+
+.live-map-traffic[hidden] {
+  display: none;
+}
+
 .live-map-tile {
   position: absolute;
   width: 256px;
@@ -1932,6 +1996,7 @@ a { color: inherit; }
 
 @media (max-width: 720px) {
   .battery-details { grid-template-columns: minmax(0, 1fr); }
+  .journal-grid { grid-template-columns: minmax(0, 1fr); }
   .pm25-advisory { flex-direction: column; align-items: stretch; }
   .advisory-btn { width: 100%; }
 }

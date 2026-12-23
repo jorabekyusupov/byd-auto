@@ -44,12 +44,49 @@ def compileLauncherStyles = tasks.register('compileLauncherStyles') {
     }
 }
 
+// -PyandexMapsKey=<Yandex Maps JavaScript API key> turns on the traffic layer. The key stays out of the
+// repository; inside the APK it is as public as on any web page that shows a Yandex map.
+def yandexMapsKey = providers.gradleProperty('yandexMapsKey').orElse('')
+
 tasks.register('copyLauncherAssets', Sync) {
+    inputs.property('yandexMapsKey', yandexMapsKey)
     from(launcherWeb) {
-        include 'index.html', 'launcher.js', 'assistant.js', 'assets/**'
+        include 'index.html', 'launcher.js', 'assistant.js', 'config.js', 'assets/**'
+        filesMatching('config.js') {
+            filter { line ->
+                line.replace('yandexMapsKey: ""', "yandexMapsKey: ${groovy.json.JsonOutput.toJson(yandexMapsKey.get())}")
+            }
+        }
     }
     from(compileLauncherStyles)
     into(launcherAssets.map { it.dir('launcher') })
+}
+
+// -PbundledMaps=<folder with map.json and the .mbtiles it lists> ships the offline map inside the APK.
+def bundledMaps = providers.gradleProperty('bundledMaps')
+def mapAssets = layout.buildDirectory.dir('generated/map-assets')
+
+tasks.register('copyMapAssets') {
+    def source = bundledMaps.orElse('')
+    def target = mapAssets.map { it.dir('maps') }
+    inputs.property('bundledMaps', source)
+    if (bundledMaps.present) {
+        inputs.files(fileTree(bundledMaps.get()) { include 'map.json', 'offline-*.mbtiles' })
+    }
+    outputs.dir(target)
+    doLast {
+        // Not a Sync task: with nothing to copy it would be skipped and leave the last maps in place.
+        delete(target)
+        mkdir(target)
+        // The packager edits the previous APK in place and never shrinks it, so start it afresh.
+        delete(layout.buildDirectory.dir('outputs/apk/debug'), layout.buildDirectory.dir('outputs/apk/release'))
+        if (source.get()) {
+            copy {
+                from(source.get()) { include 'map.json', 'offline-*.mbtiles' }
+                into(target)
+            }
+        }
+    }
 }
 
 android {
@@ -61,11 +98,16 @@ android {
         applicationId 'uz.bydauto.launcher'
         minSdk 29
         targetSdk 34
-        versionCode 19
-        versionName '0.4.5'
+        versionCode 22
+        versionName '0.4.8'
     }
 
     sourceSets.main.assets.srcDir(launcherAssets)
+    sourceSets.main.assets.srcDir(mapAssets)
+    androidResources {
+        // Stored as they are: the files are already compressed images, and the copy reads them faster.
+        noCompress 'mbtiles'
+    }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
@@ -83,5 +125,5 @@ dependencies {
 }
 
 tasks.named('preBuild') {
-    dependsOn tasks.named('copyLauncherAssets')
+    dependsOn tasks.named('copyLauncherAssets'), tasks.named('copyMapAssets')
 }

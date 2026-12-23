@@ -213,4 +213,35 @@ final class DeviceDiagnostics {
     private static String known(String field) {
         return field.trim().isEmpty() ? "—" : field;
     }
+
+    /**
+     * The launcher's own view of the car at the moment of the report. The position is left out on
+     * purpose: the file is meant to be handed to someone else.
+     */
+    static String launcherState(String version, String device, long freeBytes, boolean notificationAccess,
+                                boolean hasFix, String[][] snapshots) {
+        StringBuilder text = new StringBuilder("[Launcher holati]\n");
+        text.append("Versiya · ").append(version).append('\n');
+        text.append("Qurilma · ").append(device).append('\n');
+        if (freeBytes >= 0) text.append("Bo‘sh joy · ").append(freeBytes / 1_000_000).append(" MB\n");
+        text.append("Bildirishnomalarga ruxsat · ").append(notificationAccess ? "bor" : "yo‘q").append('\n');
+        text.append("GPS · ").append(hasFix ? "joylashuv aniqlangan" : "joylashuv yo‘q").append('\n');
+        for (String[] snapshot : snapshots) {
+            text.append("\n[").append(snapshot[0]).append("]\n").append(pretty(snapshot[1])).append('\n');
+        }
+        return text.toString().trim();
+    }
+
+    /** JSON on several lines reads in a text file; anything else is kept as it is. */
+    static String pretty(String json) {
+        if (json == null || json.isEmpty()) return "—";
+        try {
+            org.json.JSONObject object = new org.json.JSONObject(json);
+            // Cover art would add hundreds of kilobytes of base64 that nobody reads.
+            object.remove("artDataUrl");
+            return object.toString(1);
+        } catch (org.json.JSONException notJson) {
+            return json;
+        }
+    }
 }

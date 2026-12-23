@@ -45,7 +45,7 @@ final class LauncherAssets extends WebViewClient {
             String type = switch (file) {
                 case "index.html" -> "text/html";
                 case "launcher.css" -> "text/css";
-                case "launcher.js", "assistant.js" -> "text/javascript";
+                case "launcher.js", "assistant.js", "config.js" -> "text/javascript";
                 case "assets/atlas.jpg" -> "image/jpeg";
                 case "assets/symbols.woff2", "assets/type.woff2" -> "font/woff2";
                 default -> null;

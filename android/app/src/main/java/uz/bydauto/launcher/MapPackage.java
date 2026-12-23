@@ -71,7 +71,16 @@ final class MapPackage {
     }
 
     static String readText(HttpURLConnection connection) throws IOException {
-        try (InputStream in = connection.getInputStream()) {
+        try {
+            return readText(connection.getInputStream());
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    /** Reads a manifest and closes the stream. */
+    static String readText(InputStream source) throws IOException {
+        try (InputStream in = source) {
             ByteArrayOutputStream text = new ByteArrayOutputStream();
             byte[] buffer = new byte[4096];
             for (int read; (read = in.read(buffer)) != -1; ) {
@@ -79,8 +88,6 @@ final class MapPackage {
                 if (text.size() > MANIFEST_LIMIT) throw new IOException("manifest too large");
             }
             return new String(text.toByteArray(), StandardCharsets.UTF_8);
-        } finally {
-            connection.disconnect();
         }
     }
 
@@ -126,6 +133,21 @@ final class MapPackage {
         }
     }
 
+    /** Copies a map shipped inside the APK into {@code part} and verifies it like a download. */
+    static void unpack(Item item, InputStream source, File part, LongConsumer progress,
+            BooleanSupplier cancelled) throws IOException {
+        MessageDigest digest = sha256();
+        long have;
+        try (InputStream in = source; FileOutputStream out = new FileOutputStream(part, false)) {
+            have = pump(in, out, digest, 0, item.size(), progress, cancelled);
+            out.getFD().sync();
+        }
+        if (have != item.size() || !hex(digest.digest()).equals(item.sha256())) {
+            delete(part);
+            throw new CorruptException("bundled map does not match its manifest");
+        }
+    }
+
     private static long pump(InputStream in, FileOutputStream out, MessageDigest digest, long total, long limit,
             LongConsumer progress, BooleanSupplier cancelled) throws IOException {
         byte[] buffer = new byte[65_536];
@@ -138,6 +160,15 @@ final class MapPackage {
             progress.accept(total);
         }
         return total;
+    }
+
+    /** Checksum of a whole file, in the form the manifest uses. */
+    static String sha256Of(File file, BooleanSupplier cancelled) throws IOException {
+        MessageDigest digest = sha256();
+        try (InputStream in = new FileInputStream(file)) {
+            pump(in, null, digest, 0, Long.MAX_VALUE, ignored -> {}, cancelled);
+        }
+        return hex(digest.digest());
     }
 
     static void delete(File file) throws IOException {

@@ -29,11 +29,13 @@ final class VehicleDetail {
 
     private static final long ISSUES_PERIOD_MS = 5 * 60_000;
     private static final int MAX_SIGNAL = 250;
+    static final String BRAKE_FLUID = "Tormoz suyuqligi";
+    static final String CHARGER = "Zaryadlovchi";
     private static final String[][] SIGNALS = {
             {"ABS", BydTelemetry.INSTRUMENT, BydTelemetry.INSTRUMENT_GET, "getABSFaultWarningLight"},
             {"Airbag (SRS)", BydTelemetry.INSTRUMENT, BydTelemetry.INSTRUMENT_GET, "getSRSFaultWarningLight"},
-            {"Tormoz suyuqligi", BydSdkProbe.GEARBOX, BydSdkProbe.GEARBOX_GET, "getBrakeFluidLevel"},
-            {"Zaryadlovchi", BydSdkProbe.CHARGING, BydSdkProbe.CHARGING_GET, "getChargerFaultState"},
+            {BRAKE_FLUID, BydSdkProbe.GEARBOX, BydSdkProbe.GEARBOX_GET, "getBrakeFluidLevel"},
+            {CHARGER, BydSdkProbe.CHARGING, BydSdkProbe.CHARGING_GET, "getChargerFaultState"},
     };
 
     private final Context context;

@@ -39,6 +39,45 @@ Xarita butun O‘zbekistonni qamraydi: zoom 11–14 hamma joyda, aholi yashaydig
 - Uzilgan yuklash keyingi safar o‘sha joydan davom etadi. SHA-256 va xarita tekshiruvidan o‘tmagan fayl o‘chiriladi, eski xarita qoladi.
 - Birinchi o‘rnatish ham shu yo‘l bilan bo‘ladi, ADB shart emas.
 
+### Tirbandlik
+
+Internet bor paytda Yandex xaritasi ustida tirbandlik chiziqlari ko‘rinadi. Ular [Yandex Maps JavaScript API 2.1](https://yandex.com/dev/jsapi-v2-1/doc/en/v2-1/examples/cases/traffic_provider) vidjetidan olinadi (3-versiyada tirbandlik faqat pullik tarifda): vidjet Launcher’ning o‘z plitalari ustiga bo‘sh asos qatlami bilan qo‘yiladi, Yandex logotipi va mualliflik yozuvi ko‘rinib turadi. Offline xaritada tirbandlik yo‘q.
+
+API kaliti kerak. U [Yandex developer kabinetida](https://developer.tech.yandex.ru/) “JavaScript API va HTTP Geocoder” uchun olinadi va repoga yozilmaydi, yig‘ishda beriladi:
+
+```sh
+./android/gradlew -p android :app:assembleDebug -PyandexMapsKey=<kalit>
+```
+
+Kalitda HTTP Referer cheklovi qo‘yilsa, `appassets.androidplatform.net` ruxsat etilgan bo‘lishi kerak. Kalitsiz yig‘ilgan APK’da tirbandlik sozlamasi chiqmaydi. **Sozlamalar → Bosh ekran xaritasi** da uni o‘chirish mumkin. [Bepul foydalanish shartlari](https://yandex.ru/dev/commercial/doc/en/) ma’lumotni saqlashni, Yandex belgilarini yashirishni va transportni kuzatish uchun ishlatishni taqiqlaydi hamda kunlik so‘rovlar chegarasini qo‘yadi.
+
+### Xaritani APK ichiga joylash
+
+Mashinada fayl ko‘chirish yoki Wi-Fi bilan yuklash noqulay bo‘lsa, reliz fayllarini APK ichiga qo‘shib yig‘ish mumkin:
+
+```sh
+mkdir -p tools/offline-map/.work/release && gh release download offline-map -D tools/offline-map/.work/release --clobber
+./android/gradlew -p android :app:assembleDebug -Dorg.gradle.jvmargs=-Xmx6g -PbundledMaps="$PWD/tools/offline-map/.work/release"
+```
+
+APK taxminan 850 MB bo‘ladi (xossasiz oddiy build 1 MB bo‘lib qoladi). Launcher birinchi ochilganda ichidagi xaritani `files/maps` ga ko‘chiradi, SHA-256 ni tekshiradi va faqat o‘rnatilganidan yangi bo‘lsa almashtiradi; jarayon **Sozlamalar** dagi xarita satrida foiz bilan ko‘rinadi. SQLite APK ichidagi faylni ocha olmagani uchun xarita mashinada ikki nusxada turadi (jami ≈ 1,7 GB). Keyin xaritasiz oddiy APK o‘rnatilsa, ko‘chirilgan xarita qoladi va joy bo‘shaydi.
+
+### Fleshkadan import qilish
+
+**Sozlamalar → Bosh ekran xaritasi → Xaritani fleshkadan import qilish.** Launcher ulangan USB disklarning
+yuqori papkasi hamda `maps`, `byd-maps`, `Download`, `release` papkalaridan
+`offline-light[-YYYY-MM-DD].mbtiles` va `offline-dark[-YYYY-MM-DD].mbtiles` fayllarini qidiradi, har mavzu
+uchun eng yangisini ko‘rsatadi va tasdiq so‘raydi.
+
+- Ilova faylni o‘zi o‘qiy olsa, to‘g‘ridan-to‘g‘ri ko‘chiradi; aks holda UID 2000 shell fon rejimida
+  `cp` qiladi va launcher `.part` fayl hajmidan foizni ko‘rsatadi.
+- Ko‘chirilgan fayl hajmi manbaga teng bo‘lishi va xarita bazasi sifatida ochilishi shart. Yonida
+  `map.json` bo‘lib, unda shu fayl nomi bo‘lsa, sha256 ham solishtiriladi.
+- Tekshiruvdan o‘tgach `.part` eski xarita o‘rniga qo‘yiladi; xato bo‘lsa eski xarita qoladi.
+- Tanlangan fayl o‘rnatilganidan eski bo‘lsa ham o‘rnatiladi.
+
+Har bir fayl uchun ichki xotirada o‘z hajmi + 100 MB bo‘sh joy kerak. Mashinada sinalmagan.
+
 ### Qo‘lda yasash va ko‘chirish
 
 Docker kerak. Avval mashinadagi bo‘sh joyni tekshiring va Launcher’ni kamida bir marta oching:
@@ -102,6 +141,35 @@ BydSdk.Device statistic = BydSdk.get(context).device(
 double soc = statistic.call("getElecPercentageValue").asDouble();
 ```
 
+## Jurnal: to‘xtash sarfi, zaryadlash, safarlar
+
+**Batareya va zaryad** oynasining pastida uchta ro‘yxat bor.
+
+- **To‘xtab turganda**: mashina kamida 20 daqiqa o‘chiq turgach, oxirgi va keyingi o‘qish orasidagi
+  farq yoziladi: zaryad (%), qolgan energiya (kWh), masofa, 12 V kuchlanish, o‘rtacha quvvat (Vt) va
+  sutkalik foiz. Turgan vaqt bosh qurilmaning uyqusidan olinadi (`elapsedRealtime − uptimeMillis` yoki
+  qayta yuklanish), shuning uchun boshqa ilova ochiq turgan vaqt yo‘qotish hisoblanmaydi.
+- **Zaryadlash**: zaryadlash belgisi yoki qolgan energiyaning 1 kWh dan ko‘p o‘sishi seans ochadi.
+  Launcher ekranda turgan bo‘lsa davomiylik va o‘rtacha quvvat chiqadi; yopiq bo‘lgan bo‘lsa faqat
+  qo‘shilgan kWh va foiz.
+- **Safarlar**: `TripStore` yozgan oxirgi safarlar. Ular 20 km dan oshgach, **O‘z sarfingiz bo‘yicha
+  masofa** qatori qolgan energiyani shu safarlarning o‘rtacha sarfiga bo‘lib ko‘rsatadi.
+
+Launcher mashinani faqat ekranda turganida o‘qiydi, shuning uchun yozuv boshlanishi oxirgi o‘qish
+vaqtidir, o‘chirilgan soniya emas. Mashinada sinalmagan.
+
+## Internetdan olinadigan qo‘shimchalar
+
+**Sozlamalar**da alohida o‘chiriladi.
+
+- **Qo‘shiq matni**: qo‘shiq nomi va ijrochisi `lrclib.net`ga yuboriladi; vaqt belgili matn topilsa,
+  joriy satr musiqa kartochkasida chiqadi. Javob qurilmada saqlanadi (150 ta qo‘shiq).
+- **Ob-havo**: 1 km gacha yaxlitlangan joylashuv `open-meteo.com`ga yuboriladi; bugungi harorat
+  oralig‘i, yog‘in ehtimoli va shamol **Avtomobil** oynasida chiqadi. Kalit kerak emas.
+
+**Tezlik ogohlantirishi** (70/100/120 km/soat, standart holatda o‘chiq) internetsiz ishlaydi: chegara
+oshganda ekranda yozuv chiqadi va qisqa signal beriladi.
+
 ## Iqlim va avtomobil sozlamalari
 
 Egasining 2026-12-05 dagi qaroriga ko‘ra iqlim, rekuperatsiya va zaryad chegarasi har qanday vites va tezlikda ishlaydi, park himoyasi yo‘q. Xavfsizlik yozuvni ko‘pi bilan bir marta yuborishga, allowlist’ga va qayta o‘qib tasdiqlashga tayanadi. Zaryad chegarasi o‘zgarganda avval master switch tasdiqlanadi, sig‘im faqat shundan keyin yoziladi. Java javobi 20 soniyada kelmasa, UI tugmalarni ochadi va «Javob kelmadi» deb ko‘rsatadi.
@@ -113,3 +181,21 @@ APK’dagi **Iqlim** paneli konditsionerni yoqib-o‘chiradi, haydovchi zonasini
 **Sozlamalar → ADB diagnostikasi → Tekshirish** bo‘limi DiLink’da avvaldan yoqilgan mahalliy `127.0.0.1:5555` ADB xizmatiga ulanadi. Launcher Android KeyStore’dagi o‘z kalitidan foydalanadi. Android kalit tasdiqlash oynasini chiqarsa, BYD ekranida ruxsat bering. Hisobotda ADB holati, firmware, `autoservice`, SDK klasslari hamda Launcher va ADB shell paketining o‘qish ruxsatlari ko‘rinadi. Shundan keyin ayni sessiyada BYD SDK’dan yangi namuna o‘qiladi. Hisobot ekrandagi qiymatlar, SDK qaytargan asl sonlar va har bir metod holatini ko‘rsatadi. [DiLink sinovi](../docs/knowledge/tests/launcher-telemetry.md#launcher-022-dilink-30-da-birinchi-oqish)
 
 Fizik DiLink WebView 74.0.3729.186 da 0.2.2 veb menyusini JavaScript sintaksis xatosi to‘xtatgan. 0.2.3 eski WebView uchun sintaksis va asosiy joylashuvga moslashtirildi. Fizik qurilmada Launcher ADB kaliti tasdiqlandi. BYD SDK zaryad va qolgan masofa uchun ilovaga o‘qish ruxsatini rad etdi. [Fizik sinov va WebView tuzatishi](../docs/knowledge/tests/launcher-telemetry.md#fizik-dilink-adb-tasdigi-va-webview-74)
+
+
+### To‘liq hisobot va faylga saqlash
+
+**Tekshirish** bitta matnga yig‘adi: ADB va SDK ruxsatlari, barcha SDK o‘qishlari (1- va 2-bosqich),
+tizim xususiyatlari, o‘rnatilgan BYD/ovoz/xarita ilovalari, disklar, hamda launcherning o‘z holati
+(telemetriya, iqlim, diagnostika xulosasi, safarlar, jurnal, offline xarita). Joylashuv koordinatalari
+va VIN hisobotga kirmaydi.
+
+**Faylga saqlash…** tugmasi qayerga yozishni so‘raydi:
+
+- **USB disk**: fayl diskning yuqori papkasiga UID 2000 shell orqali ko‘chiriladi. Bu rad etilsa, fayl
+  o‘sha diskdagi `Android/data/uz.bydauto.launcher/files/` papkasida qoladi va manzili ko‘rsatiladi.
+- **Ichki xotira · Download**: MediaStore orqali.
+- **Boshqa joy**: Androidning o‘z “saqlash” oynasi, agar bosh qurilmada bo‘lsa.
+- **Buferga nusxalash**.
+
+Fayl nomi: `byd-launcher-hisobot-YYYYMMDD-HHmm.txt`. Mashinada sinalmagan.

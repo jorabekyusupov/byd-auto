@@ -145,6 +145,23 @@ public class MapPackageTest {
         assertTrue(part.length() > 0);
     }
 
+    @Test
+    public void bundledMapIsCopiedAndVerified() throws Exception {
+        MapPackage.unpack(item(map), new java.io.ByteArrayInputStream(map), part, done -> {}, () -> false);
+        assertArrayEquals(map, java.nio.file.Files.readAllBytes(part.toPath()));
+    }
+
+    @Test
+    public void damagedBundledMapIsDeleted() throws Exception {
+        byte[] other = map.clone();
+        other[10]++;
+        assertThrows(MapPackage.CorruptException.class, () -> MapPackage.unpack(item(map),
+                new java.io.ByteArrayInputStream(other), part, done -> {}, () -> false));
+        assertThrows(MapPackage.CorruptException.class, () -> MapPackage.unpack(item(map),
+                new java.io.ByteArrayInputStream(map, 0, 1000), part, done -> {}, () -> false));
+        org.junit.Assert.assertFalse(part.exists());
+    }
+
     private static String manifest(String theme, String version, String file, long size, String sha) {
         return "{\"files\":[{\"theme\":\"" + theme + "\",\"version\":\"" + version + "\",\"file\":\"" + file
                 + "\",\"size\":" + size + ",\"sha256\":\"" + sha + "\"}]}";

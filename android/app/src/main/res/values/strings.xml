@@ -90,5 +90,23 @@ O‘rtacha daraja: %3$s dB
     <string name="adb_probe_header">Kengaytirilgan BYD SDK auditi (1-bosqich · read-only)</string>
     <string name="adb_probe_setters">Topilgan setter metodlari (chaqirilmadi)</string>
     <string name="adb_probe_setters_none">Bu qurilmada BYD SDK setter klasslari topilmadi.</string>
+    <string name="map_import_title">Xaritani fleshkadan import qilish</string>
+    <string name="map_import_searching">USB disklardan xarita qidirilmoqda…</string>
+    <string name="map_import_none">USB diskda xarita fayli topilmadi. offline-light….mbtiles va offline-dark….mbtiles fayllarini diskning yuqori papkasiga yoki maps papkasiga qo‘ying.</string>
+    <string name="map_import_light">Kunduzgi xarita · %1$s · %2$d MB\n%3$s</string>
+    <string name="map_import_dark">Tungi xarita · %1$s · %2$d MB\n%3$s</string>
+    <string name="map_import_undated">sanasi noma’lum</string>
+    <string name="map_import_confirm">O‘rnatilgan xarita shu fayllar bilan almashtiriladi. Ko‘chirish tugaguncha fleshkani chiqarmang.</string>
+    <string name="map_import_start">Import qilish</string>
+    <string name="adb_save">Faylga saqlash…</string>
+    <string name="report_where">Hisobot qayerga saqlansin?</string>
+    <string name="report_disk">USB disk: %1$s</string>
+    <string name="report_downloads">Ichki xotira · Download papkasi</string>
+    <string name="report_picker">Boshqa joy (tizim oynasida tanlash)</string>
+    <string name="report_clipboard">Buferga nusxalash</string>
+    <string name="report_saving">Saqlanmoqda…</string>
+    <string name="report_saved">Saqlandi: %1$s</string>
+    <string name="report_saved_app_folder">Diskning yuqori papkasiga yozib bo‘lmadi. Fayl shu yerda: %1$s</string>
+    <string name="report_failed">Saqlab bo‘lmadi. Boshqa joyni tanlang.</string>
     <string name="adb_saved_file">Faylga saqlandi: %1$s</string>
 </resources>

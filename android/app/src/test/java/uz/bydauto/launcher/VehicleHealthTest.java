@@ -57,7 +57,33 @@ public class VehicleHealthTest {
         assertEquals("ok", new JSONObject(json).getString("tone"));
         assertEquals("91% SOH", section(json, "battery").getString("value"));
         assertEquals("2,10–2,18 bar", section(json, "tyres").getString("value"));
-        assertEquals("20 001 km qoldi", section(json, "service").getString("value"));
+        // 20 001 km is the largest value the SDK reports, not a distance left.
+        assertEquals("O‘rnatilmagan", section(json, "service").getString("value"));
+        assertEquals("muted", tone(json, "service"));
+    }
+
+    @Test
+    public void serviceDistanceIsJudgedWhenTheCarReportsOne() throws Exception {
+        Map<String, Double> telemetry = telemetry();
+        telemetry.put("maintenanceKm", 4_200.0);
+        String json = VehicleHealth.assess(status(2.18, 2.10, 2.15, 2.15, 13.7), telemetry, empty(), CONNECTED, NO_DETAIL);
+        assertEquals("4 200 km qoldi", section(json, "service").getString("value"));
+        assertEquals("ok", tone(json, "service"));
+    }
+
+    @Test
+    public void signalsNamedByTheSdkAreDecoded() throws Exception {
+        JSONObject car = status(2.18, 2.10, 2.15, 2.15, 13.7);
+        VehicleDetail.Values healthy = new VehicleDetail.Values(Map.of(),
+                Map.of(VehicleDetail.BRAKE_FLUID, 2, VehicleDetail.CHARGER, 1), null, null);
+        String fine = VehicleHealth.assess(car, telemetry(), empty(), CONNECTED, healthy);
+        assertEquals("ok", tone(fine, "faults"));
+        assertEquals(0, section(fine, "faults").getJSONArray("unconfirmed").length());
+        VehicleDetail.Values low = new VehicleDetail.Values(Map.of(),
+                Map.of(VehicleDetail.BRAKE_FLUID, 1, VehicleDetail.CHARGER, 0), null, null);
+        String bad = VehicleHealth.assess(car, telemetry(), empty(), CONNECTED, low);
+        assertEquals("warn", tone(bad, "faults"));
+        assertEquals("Zaryadlovchi signali: 0", section(bad, "faults").getJSONArray("unconfirmed").getString(0));
     }
 
     @Test

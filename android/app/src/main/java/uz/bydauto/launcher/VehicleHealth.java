@@ -33,6 +33,7 @@ final class VehicleHealth {
     private static final double SOH_WARN = 80;
     private static final double SOH_DANGER = 70;
     private static final double SERVICE_SOON_KM = 1_000;
+    private static final double SERVICE_UNSET_KM = 20_001;
     private static final double MOVING_KMH = 3;
 
     /** Ordered by urgency. NONE: no data, so nothing can be said. */
@@ -89,7 +90,7 @@ final class VehicleHealth {
         List<Section> sections = new ArrayList<>(List.of(battery(status, telemetry, history, detail),
                 auxiliary(status, history), tyres(status, history), service(telemetry), body(status)));
         for (Section section : List.of(motor(detail), faults(detail))) {
-            if (!section.unconfirmed.isEmpty()) sections.add(section);
+            if (!section.unconfirmed.isEmpty() || !section.notes.isEmpty()) sections.add(section);
         }
         sections.add(access(status, telemetry, access));
         Tone worst = Tone.NONE;
@@ -98,7 +99,8 @@ final class VehicleHealth {
         for (Section section : sections) {
             if (section.tone.compareTo(worst) > 0) worst = section.tone;
             if (section.tone.compareTo(Tone.WARN) >= 0) attention++;
-            if (section.tone == Tone.NONE && section.unconfirmed.isEmpty()) missing++;
+            // A section that explains itself, such as a service interval the car never set, is not missing.
+            if (section.tone == Tone.NONE && section.unconfirmed.isEmpty() && section.notes.isEmpty()) missing++;
         }
         String summary = switch (worst) {
             case NONE -> "Avtomobildan ma’lumot olinmadi";
@@ -197,8 +199,29 @@ final class VehicleHealth {
         if (detail.malfunctions() != null) {
             section.unconfirmed.add(detail.malfunctions() ? "Nosozlik ro‘yxati bo‘sh emas" : "Nosozlik ro‘yxati bo‘sh");
         }
-        detail.signals().forEach((name, raw) -> section.unconfirmed.add(name + " signali: " + raw));
+        detail.signals().forEach((name, raw) -> {
+            if (!decoded(section, name, raw)) section.unconfirmed.add(name + " signali: " + raw);
+        });
         return section;
+    }
+
+    /**
+     * The two signals whose numbers BYD's own SDK constants name. The rest stay raw: a warning lamp
+     * that reads 0 on a healthy car proves nothing about what it reads on a faulty one.
+     */
+    private static boolean decoded(Section section, String name, int raw) {
+        if (name.equals(VehicleDetail.BRAKE_FLUID)) {
+            if (raw == 2) section.raise(Tone.OK, "Tormoz suyuqligi: me’yorda");
+            else if (raw == 1) section.raise(Tone.WARN, "Tormoz suyuqligi past. Sathini tekshiring.");
+            return raw == 1 || raw == 2;
+        }
+        if (name.equals(VehicleDetail.CHARGER)) {
+            if (raw == 1) section.raise(Tone.OK, "Zaryadlovchi: nosozlik yo‘q");
+            else if (raw == 2) section.raise(Tone.WARN, "Zaryadlovchida yengil nosozlik qayd etilgan.");
+            else if (raw == 3) section.raise(Tone.WARN, "Zaryadlovchida jiddiy nosozlik qayd etilgan.");
+            return raw >= 1 && raw <= 3;
+        }
+        return false;
     }
 
     private static Section auxiliary(JSONObject status, HealthHistory history) {
@@ -292,6 +315,12 @@ final class VehicleHealth {
         Section section = new Section("service", "Texnik xizmat");
         Double left = telemetry.get("maintenanceKm");
         if (left == null) return section;
+        // BYD's SDK names 20 001 km as the largest value it reports: the car has no interval set.
+        if (left >= SERVICE_UNSET_KM) {
+            section.value = "O‘rnatilmagan";
+            section.notes.add("Avtomobil xizmat oralig‘ini bermayapti. Muddatni servis daftarchasidan kuzating.");
+            return section;
+        }
         section.value = number(left, 0) + " km qoldi";
         if (left <= 0) section.raise(Tone.WARN, "Texnik xizmat muddati kelgan.");
         else if (left <= SERVICE_SOON_KM) section.raise(Tone.WARN, "Texnik xizmatga yozilish vaqti keldi.");

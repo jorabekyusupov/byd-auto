@@ -7,6 +7,7 @@
   <title>Bosh ekran · BYD Launcher</title>
   <script>if (window.BydLauncher) document.documentElement.dataset.vehicleSource = "native";</script>
   <link rel="stylesheet" href="launcher.css">
+  <script src="config.js" defer></script>
   <script src="launcher.js" defer></script>
   <script src="assistant.js" defer></script>
 </head>
@@ -64,6 +65,7 @@
           </div>
           <div class="live-map-layer" id="live-map-layer" hidden aria-hidden="true">
             <div class="live-map-tiles" id="live-map-tiles"></div>
+            <div class="live-map-traffic" id="live-map-traffic" hidden></div>
             <p class="live-map-status" id="live-map-status" hidden>Xarita yuklanmoqda…</p>
             <div class="live-map-car" id="live-map-car">
               <svg viewBox="0 0 36 36" aria-hidden="true">
@@ -134,6 +136,7 @@
             <div class="track">
               <h3 id="track-title">Tungi shahar</h3>
               <p id="track-artist">Namuna trek</p>
+              <p class="track-lyric" id="track-lyric" hidden></p>
               <label class="sr-only" for="seek">Trekdagi o‘rin</label>
               <input type="range" class="seek" id="seek" name="position" min="0" max="236" value="84" aria-valuetext="1:24 / 3:56">
               <div class="track-times"><span id="progress-time">1:24</span><span id="duration-time">3:56</span></div>
@@ -245,12 +248,32 @@
           <div><dt>Jami sarflangan energiya</dt><dd id="sdk-energy-total">8&nbsp;250&nbsp;kWh</dd></div>
           <div><dt>Jami haydash vaqti</dt><dd id="sdk-drive-time">1&nbsp;142&nbsp;soat</dd></div>
           <div><dt>Oxirgi 100% zaryad</dt><dd id="sdk-last-full-charge" class="value-unverified">100% zaryad kutilmoqda</dd></div>
+          <div id="own-range-row" hidden><dt>O‘z sarfingiz bo‘yicha masofa</dt><dd id="own-range" data-approx>—</dd></div>
           <div><dt>Umumiy probeg (<span translate="no">ODO</span>)</dt><dd><span data-mileage="STATISTIC_TOTAL_MILEAGE">—</span>&nbsp;km</dd></div>
           <div><dt>Safar masofasi (<span translate="no">Trip 1</span>)</dt><dd class="trip-dd"><span><span data-mileage="STATISTIC_DD_MILEAGE1">—</span>&nbsp;km<span id="trip1-extra" class="trip-extra"></span></span><button type="button" class="trip-reset-btn" id="reset-trip-1" data-reset-trip="1" aria-label="Trip 1 ni nolga tushirish">Nolga</button></dd></div>
           <div><dt>Safar masofasi (<span translate="no">Trip 2</span>)</dt><dd class="trip-dd"><span><span data-mileage="STATISTIC_DD_MILEAGE2">—</span>&nbsp;km<span id="trip2-extra" class="trip-extra"></span></span><button type="button" class="trip-reset-btn" id="reset-trip-2" data-reset-trip="2" aria-label="Trip 2 ni nolga tushirish">Nolga</button></dd></div>
         </dl>
       </section>
     </div>
+
+    <section class="journal" aria-labelledby="journal-heading">
+      <h3 id="journal-heading">Jurnal</h3>
+      <div class="journal-grid">
+        <section class="sub-card journal-card">
+          <h4>To‘xtab turganda</h4>
+          <ul class="journal-list" id="journal-parking"></ul>
+        </section>
+        <section class="sub-card journal-card">
+          <h4>Zaryadlash</h4>
+          <ul class="journal-list" id="journal-charges"></ul>
+        </section>
+        <section class="sub-card journal-card">
+          <h4>Safarlar</h4>
+          <ul class="journal-list" id="journal-trips"></ul>
+        </section>
+      </div>
+      <p class="sheet-note" id="journal-note"></p>
+    </section>
 
     <div class="sdk-controls-strip">
       <fieldset>
@@ -464,6 +487,11 @@
             <dd class="tabular" id="sensor-out-temp">+18°C</dd>
             <span class="tile-sub">Tashqi datchik</span>
           </div>
+          <div class="sensor-tile" id="weather-tile" hidden>
+            <dt>Bugungi ob-havo</dt>
+            <dd class="tabular" id="weather-value">—</dd>
+            <span class="tile-sub" id="weather-sub"></span>
+          </div>
           <div class="sensor-tile">
             <dt>Kalit batareyasi</dt>
             <dd class="tabular" id="sensor-key-bat">85%</dd>
@@ -668,11 +696,42 @@
         <label><input type="radio" name="mapSource" value="offline"><span>Offline</span></label>
         <label><input type="radio" name="mapSource" value="yandex"><span translate="no">Yandex</span></label>
       </div>
+      <div class="segmented" id="traffic-setting" hidden>
+        <label><input type="radio" name="traffic" value="on" checked><span><span class="icon" aria-hidden="true">traffic</span>Tirbandlik</span></label>
+        <label><input type="radio" name="traffic" value="off"><span>Tirbandliksiz</span></label>
+      </div>
+      <p class="sheet-note" id="traffic-note" hidden></p>
       <button class="wide-action" id="map-update" type="button" hidden>
         <span>Offline xaritani yangilash</span>
         <span class="icon" aria-hidden="true">chevron_right</span>
       </button>
+      <button class="wide-action" id="map-import" type="button" hidden>
+        <span>Xaritani fleshkadan import qilish</span>
+        <span class="icon" aria-hidden="true">chevron_right</span>
+      </button>
       <p class="sheet-note map-update-note" id="map-update-note" role="status" hidden></p>
+    </fieldset>
+    <fieldset class="online-setting">
+      <legend>Tezlik ogohlantirishi</legend>
+      <div class="segmented segmented-4">
+        <label><input type="radio" name="speedLimit" value="off" checked><span>O‘chiq</span></label>
+        <label><input type="radio" name="speedLimit" value="70"><span>70</span></label>
+        <label><input type="radio" name="speedLimit" value="100"><span>100</span></label>
+        <label><input type="radio" name="speedLimit" value="120"><span>120</span></label>
+      </div>
+      <p class="sheet-note">Tezlik tanlangan chegaradan (km/soat) oshganda ekranda ogohlantirish chiqadi va qisqa signal beriladi.</p>
+    </fieldset>
+    <fieldset class="online-setting">
+      <legend>Internetdan olinadigan ma’lumot</legend>
+      <div class="segmented">
+        <label><input type="radio" name="lyrics" value="on" checked><span>Qo‘shiq matni</span></label>
+        <label><input type="radio" name="lyrics" value="off"><span>Matnsiz</span></label>
+      </div>
+      <div class="segmented">
+        <label><input type="radio" name="weather" value="on" checked><span>Ob-havo</span></label>
+        <label><input type="radio" name="weather" value="off"><span>Ob-havosiz</span></label>
+      </div>
+      <p class="sheet-note">Matn uchun qo‘shiq nomi va ijrochisi lrclib.net’ga, ob-havo uchun 1 km gacha yaxlitlangan joylashuv open-meteo.com’ga yuboriladi.</p>
     </fieldset>
     <button class="wide-action" id="notification-access-btn" type="button" hidden>
       <span id="notification-access-label">Musiqa metama’lumotlari (Ruxsat berish)</span>
@@ -693,6 +752,7 @@
     <button type="button" class="wide-action accent" data-close><span>Bosh ekranga qaytish</span><span class="icon" aria-hidden="true">home</span></button>
   </dialog>
 
+  <div class="speed-alert tabular" id="speed-alert" role="alert" hidden></div>
   <p class="sr-only" id="announcement" role="status" aria-live="polite" aria-atomic="true"></p>
 </body>
 </html>

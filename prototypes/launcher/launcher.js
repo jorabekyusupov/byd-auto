@@ -6,6 +6,7 @@ const nativeClimate = nativeLauncher && typeof nativeLauncher.vehicleClimate ===
 const nativeVehicleStatus = nativeLauncher && typeof nativeLauncher.vehicleStatus === "function";
 const nativeHealth = nativeLauncher && typeof nativeLauncher.vehicleHealth === "function";
 const nativeTrips = nativeLauncher && typeof nativeLauncher.vehicleTrips === "function";
+const nativeJournal = nativeLauncher && typeof nativeLauncher.vehicleJournal === "function";
 const nativeMedia = nativeLauncher && typeof nativeLauncher.mediaSnapshot === "function";
 const nativeApps = nativeLauncher && typeof nativeLauncher.installedApps === "function";
 const nativeLocation = nativeLauncher && typeof nativeLauncher.locationSnapshot === "function";
@@ -15,6 +16,8 @@ let nativeStatus = null;
 let lastStatusSnapshot = null;
 let nativeTripsState = null;
 let lastTripsSnapshot = null;
+let journalState = null;
+let lastJournalSnapshot = null;
 let lastHealthSnapshot = null;
 let healthTone = "muted";
 let nativeMediaState = null;
@@ -91,6 +94,8 @@ const mapUpdateMessages = {
   notPublished: "Yangi xarita hali chiqmagan",
   network: "Yuklab bo‘lmadi, keyinroq davom etadi",
   invalid: "Kelgan fayl yaroqsiz, eski xarita qoldi",
+  unpackFailed: "Ilova ichidagi xaritani ochib bo‘lmadi",
+  importFailed: "Fleshkadan ko‘chirib bo‘lmadi, eski xarita qoldi",
 };
 let mapUpdateState = "";
 
@@ -108,11 +113,86 @@ function renderMapUpdate() {
   const installed = version ? "Xarita sanasi: " + version.split("-").reverse().join(".")
     : liveMap.offline ? "Xarita sanasi noma’lum" : "Offline xarita o‘rnatilmagan";
   const progress = status.state === "downloading" ? "Yuklanmoqda: " + status.percent + "%"
+    : status.state === "unpacking" ? "Ilova ichidagi xarita o‘rnatilmoqda: " + status.percent + "%"
+    : status.state === "importing" ? "Fleshkadan ko‘chirilmoqda: " + status.percent + "%"
     : mapUpdateMessages[status.state] || "";
   const text = installed + (progress ? " · " + progress : "");
   const note = byId("map-update-note");
   if (note.textContent !== text) note.textContent = text;
   byId("map-update").disabled = status.busy === true;
+  byId("map-import").disabled = status.busy === true;
+}
+
+// Traffic comes from the Yandex Maps JavaScript API 2.1 (version 3 offers it on paid plans only).
+// Its map widget is laid over the launcher's own tiles with an empty base layer, so only the
+// traffic lines and Yandex's logo and copyright show. It needs an API key and the internet.
+const trafficKey = window.launcherConfig && typeof window.launcherConfig.yandexMapsKey === "string"
+  ? window.launcherConfig.yandexMapsKey.trim() : "";
+const traffic = { state: "idle", map: null, provider: null, retryAt: 0, width: 0, height: 0 };
+const TRAFFIC_RETRY_MS = 60000;
+
+function trafficWanted() {
+  return trafficKey !== "" && settings.traffic === "on" && liveMap.source === "yandex";
+}
+
+function loadTraffic() {
+  traffic.state = "loading";
+  const script = document.createElement("script");
+  script.src = "https://api-maps.yandex.ru/2.1/?lang=ru_RU&apikey=" + encodeURIComponent(trafficKey);
+  script.onerror = () => {
+    script.remove();
+    traffic.state = "idle";
+    traffic.retryAt = Date.now() + TRAFFIC_RETRY_MS;
+  };
+  script.onload = () => {
+    if (!window.ymaps) return script.onerror();
+    window.ymaps.ready(() => {
+      const ymaps = window.ymaps;
+      ymaps.mapType.storage.add("launcher#empty", new ymaps.MapType("Launcher", []));
+      const center = liveMapCenter();
+      traffic.map = new ymaps.Map("live-map-traffic", {
+        center: [center.lat, center.lon], zoom: Math.round(liveMap.zoom), type: "launcher#empty", controls: [],
+      }, { minZoom: LIVE_ZOOM_MIN, maxZoom: LIVE_ZOOM_MAX, avoidFractionalZoom: true });
+      traffic.map.behaviors.disable(["drag", "scrollZoom", "dblClickZoom", "multiTouch", "rightMouseButtonMagnifier"]);
+      traffic.provider = new ymaps.traffic.provider.Actual({}, { infoLayerShown: false });
+      traffic.provider.setMap(traffic.map);
+      traffic.state = "ready";
+      renderTraffic();
+    });
+  };
+  document.head.append(script);
+}
+
+function renderTraffic() {
+  const box = byId("live-map-traffic");
+  if (!box) return;
+  const wanted = trafficWanted();
+  // A hidden widget must not keep asking Yandex for traffic.
+  if (traffic.provider && wanted !== !box.hidden) traffic.provider.setMap(wanted ? traffic.map : null);
+  box.hidden = !wanted;
+  if (!wanted) return;
+  if (traffic.state === "idle" && navigator.onLine !== false && Date.now() >= traffic.retryAt) loadTraffic();
+  if (traffic.state !== "ready") return;
+  const width = mapView.clientWidth;
+  const height = mapView.clientHeight;
+  if (width !== traffic.width || height !== traffic.height) {
+    traffic.width = width;
+    traffic.height = height;
+    traffic.map.container.fitToViewport();
+  }
+  const center = liveMapCenter();
+  const z = Math.max(LIVE_ZOOM_MIN, Math.min(LIVE_ZOOM_MAX, Math.round(liveMap.zoom)));
+  traffic.map.setCenter([center.lat, center.lon], z, { checkZoomRange: false, duration: 0 });
+}
+
+function renderTrafficSetting() {
+  const online = nativeLocation && settings.mapSource !== "offline";
+  byId("traffic-setting").hidden = !(online && trafficKey);
+  const note = byId("traffic-note");
+  note.hidden = !online;
+  note.textContent = trafficKey
+    ? "Tirbandlik faqat internet bor paytda, Yandex xaritasi ustida ko‘rinadi. © Yandex · yandex.com/legal/maps_termsofuse"
+    : "Tirbandlik uchun Yandex Maps API kaliti kerak. Kalit APK yig‘ilayotganda qo‘shiladi.";
 }
 
 function setLiveMapSource(source) {
@@ -251,7 +331,7 @@ const mileageSamples = {
   STATISTIC_DD_MILEAGE2: 872.3,
 };
 
-const settings = { theme: "dark", mapSource: "auto" };
+const settings = { theme: "dark", mapSource: "auto", traffic: "on", lyrics: "on", weather: "on", speedLimit: "off" };
 const player = { index: 0, seconds: 84, playing: true };
 const climate = {
   ac: nativeClimate ? null : true,
@@ -383,6 +463,8 @@ function applyPreferences() {
   for (const input of document.querySelectorAll(".segmented input")) {
     input.checked = settings[input.name] === input.value;
   }
+  renderTrafficSetting();
+  refreshWeather();
   if (nativeLocation) {
     applyMapSource();
     updateNativeMapOverlays();
@@ -514,7 +596,48 @@ function tyreTone(bar, leak) {
   return "ok";
 }
 
+// Warns once when the chosen speed is passed and again only after the car has dropped 5 km/h below it.
+const speedAlert = { over: false, audio: null };
+
+function speedBeep() {
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  if (!Audio) return;
+  try {
+    const audio = speedAlert.audio || (speedAlert.audio = new Audio());
+    const tone = audio.createOscillator();
+    const volume = audio.createGain();
+    tone.frequency.value = 880;
+    volume.gain.setValueAtTime(0.25, audio.currentTime);
+    volume.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.5);
+    tone.connect(volume);
+    volume.connect(audio.destination);
+    tone.start();
+    tone.stop(audio.currentTime + 0.5);
+  } catch (silent) {
+    // The banner alone still warns.
+  }
+}
+
+function checkSpeed(speedKmh) {
+  const limit = Number(settings.speedLimit);
+  const banner = byId("speed-alert");
+  if (!limit || typeof speedKmh !== "number") {
+    speedAlert.over = false;
+    banner.hidden = true;
+    return;
+  }
+  if (!speedAlert.over && speedKmh > limit) {
+    speedAlert.over = true;
+    speedBeep();
+  } else if (speedAlert.over && speedKmh < limit - 5) {
+    speedAlert.over = false;
+  }
+  banner.hidden = !(speedAlert.over && speedKmh > limit);
+  if (!banner.hidden) banner.textContent = Math.round(speedKmh) + " km/soat · chegara " + limit;
+}
+
 function renderNativeVehicleStatus() {
+  checkSpeed(nativeStatus ? nativeStatus.speedKmh : null);
   const alertDot = byId("vehicle-alert-dot");
   const vehicleTrigger = byId("vehicle-trigger");
   const envPill = byId("env-pill");
@@ -1144,6 +1267,7 @@ function renderLiveMap() {
   }
 
   updateLiveMapStatus();
+  renderTraffic();
 
   const carScreenX = Math.round(carWorld.x - topLeftX);
   const carScreenY = Math.round(carWorld.y - topLeftY);
@@ -1259,6 +1383,174 @@ function updateProgress() {
   seek.setAttribute("aria-valuetext", formatTrackTime(player.seconds) + " / " + formatTrackTime(duration));
 }
 
+// Synced lyrics from lrclib.net for whatever plays, kept on the device so a track asks only once.
+const LYRICS_KEEP = 150;
+const LYRICS_RETRY_MS = 6 * 3600000;
+const lyrics = { key: "", lines: null, loading: "", shown: "" };
+
+function lyricWords(text) {
+  return String(text || "").toLowerCase().replace(/\(.*?\)|\[.*?\]|feat\..*$/g, " ").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+function parseLrc(text) {
+  const lines = [];
+  for (const row of String(text || "").split(/\r?\n/)) {
+    const stamps = row.match(/\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/g);
+    if (!stamps) continue;
+    const words = row.replace(/\[[^\]]*\]/g, "").replace(/<[^>]*>/g, "").trim();
+    for (const stamp of stamps) {
+      const parts = stamp.slice(1, -1).split(/[:.]/);
+      const fraction = parts[2] ? Number("0." + parts[2]) : 0;
+      lines.push([Number(parts[0]) * 60 + Number(parts[1]) + fraction, words]);
+    }
+  }
+  return lines.sort((a, b) => a[0] - b[0]);
+}
+
+/** The best synced candidate, or null: same title, a known artist must match, length within 15 s. */
+function pickLyrics(candidates, title, artist, durationSec) {
+  let best = null;
+  let bestGap = Infinity;
+  for (const candidate of Array.isArray(candidates) ? candidates : []) {
+    if (!candidate || !candidate.syncedLyrics || candidate.instrumental) continue;
+    const name = lyricWords(candidate.trackName);
+    if (!name || (name !== title && name.indexOf(title) < 0 && title.indexOf(name) < 0)) continue;
+    const by = lyricWords(candidate.artistName);
+    if (artist && by && by.indexOf(artist) < 0 && artist.indexOf(by) < 0) continue;
+    const gap = durationSec > 0 && candidate.duration > 0 ? Math.abs(candidate.duration - durationSec) : 10;
+    if (gap > 15 || gap >= bestGap) continue;
+    best = candidate;
+    bestGap = gap;
+  }
+  return best;
+}
+
+function readLyricCache() {
+  try {
+    return JSON.parse(localStorage.getItem("byd-launcher:lyrics-cache")) || {};
+  } catch (unreadable) {
+    return {};
+  }
+}
+
+function storeLyrics(key, lines) {
+  const cache = readLyricCache();
+  cache[key] = { at: Date.now(), lines };
+  const keys = Object.keys(cache).sort((a, b) => cache[a].at - cache[b].at);
+  while (keys.length > LYRICS_KEEP) delete cache[keys.shift()];
+  try {
+    localStorage.setItem("byd-launcher:lyrics-cache", JSON.stringify(cache));
+  } catch (full) {
+    // The text still shows for this track.
+  }
+}
+
+function loadLyrics(key, title, artist, durationSec) {
+  const cached = readLyricCache()[key];
+  if (cached && (cached.lines.length || Date.now() - cached.at < LYRICS_RETRY_MS)) {
+    lyrics.lines = cached.lines;
+    return;
+  }
+  lyrics.lines = null;
+  if (navigator.onLine === false || lyrics.loading === key || typeof fetch !== "function") return;
+  lyrics.loading = key;
+  const query = "track_name=" + encodeURIComponent(title) + (artist ? "&artist_name=" + encodeURIComponent(artist) : "");
+  fetch("https://lrclib.net/api/search?" + query)
+    .then((response) => (response.ok ? response.json() : []))
+    .then((found) => {
+      const match = pickLyrics(found, lyricWords(title), lyricWords(artist), durationSec);
+      const lines = match ? parseLrc(match.syncedLyrics) : [];
+      storeLyrics(key, lines);
+      if (lyrics.key === key) lyrics.lines = lines;
+    })
+    .catch(() => {
+      // No network or no answer: try again when the track comes round.
+    })
+    .then(() => {
+      if (lyrics.loading === key) lyrics.loading = "";
+    });
+}
+
+function renderLyric(title, artist, durationSec, positionSec) {
+  const line = byId("track-lyric");
+  const key = title && settings.lyrics === "on" ? lyricWords(title) + "|" + lyricWords(artist) : "";
+  if (key !== lyrics.key) {
+    lyrics.key = key;
+    lyrics.lines = null;
+    if (key && lyricWords(title)) loadLyrics(key, title, artist, durationSec);
+  }
+  let text = "";
+  if (key && lyrics.lines) {
+    for (const row of lyrics.lines) {
+      if (row[0] > positionSec + 0.4) break;
+      text = row[1];
+    }
+  }
+  if (text !== lyrics.shown) {
+    lyrics.shown = text;
+    line.textContent = text;
+    line.hidden = text === "";
+  }
+}
+
+// Today's forecast from open-meteo.com; the car's own sensor stays the temperature shown in the top bar.
+const WEATHER_EVERY_MS = 30 * 60000;
+const weather = { at: 0, loading: false };
+const weatherNames = [
+  [0, "Ochiq"], [2, "Biroz bulutli"], [3, "Bulutli"], [48, "Tuman"], [57, "Mayda yomg‘ir"], [67, "Yomg‘ir"],
+  [77, "Qor"], [82, "Jala"], [86, "Qor"], [99, "Momaqaldiroq"],
+];
+
+function weatherName(code) {
+  for (const entry of weatherNames) if (code <= entry[0]) return entry[1];
+  return "";
+}
+
+function renderWeather(day) {
+  const tile = byId("weather-tile");
+  tile.hidden = !day;
+  if (!day) return;
+  const sign = (value) => (value > 0 ? "+" : "") + Math.round(value);
+  byId("weather-value").textContent = sign(day.min) + "…" + sign(day.max) + "°C";
+  const parts = [weatherName(day.code)];
+  if (day.rain >= 20) parts.push("yog‘in " + Math.round(day.rain) + "%");
+  if (day.wind >= 8) parts.push("shamol " + Math.round(day.wind) + " m/s");
+  byId("weather-sub").textContent = parts.filter(Boolean).join(" · ");
+}
+
+function refreshWeather() {
+  if (settings.weather !== "on") {
+    renderWeather(null);
+    weather.at = 0;
+    return;
+  }
+  const place = nativeLocation ? nativeLocationState : { hasFix: true, lat: 41.31, lon: 69.28 };
+  if (weather.loading || Date.now() - weather.at < WEATHER_EVERY_MS || navigator.onLine === false
+      || !place || !place.hasFix || typeof fetch !== "function") return;
+  weather.loading = true;
+  // Two decimals is about a kilometre: enough for a forecast, not the car's exact position.
+  const url = "https://api.open-meteo.com/v1/forecast?latitude=" + place.lat.toFixed(2) + "&longitude=" + place.lon.toFixed(2)
+    + "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max"
+    + "&wind_speed_unit=ms&timezone=auto&forecast_days=1";
+  fetch(url)
+    .then((response) => (response.ok ? response.json() : null))
+    .then((data) => {
+      const daily = data && data.daily;
+      if (!daily || !daily.temperature_2m_max || typeof daily.temperature_2m_max[0] !== "number") return;
+      weather.at = Date.now();
+      renderWeather({
+        min: daily.temperature_2m_min[0], max: daily.temperature_2m_max[0], code: daily.weather_code[0],
+        rain: (daily.precipitation_probability_max || [0])[0] || 0, wind: (daily.wind_speed_10m_max || [0])[0] || 0,
+      });
+    })
+    .catch(() => {
+      // Offline: the tile keeps the last forecast or stays hidden.
+    })
+    .then(() => {
+      weather.loading = false;
+    });
+}
+
 function renderNativeMedia() {
   const m = nativeMediaState;
   const appBtn = byId("music-app-name");
@@ -1294,7 +1586,9 @@ function renderNativeMedia() {
     seek.setAttribute("aria-valuetext", dur > 0 ? formatTrackTime(clampedPos) + " / " + formatTrackTime(dur) : "—");
     playBtn.setAttribute("aria-label", m.playing ? "Pauza" : "Ijro etish");
     playBtn.firstElementChild.textContent = m.playing ? "pause" : "play_arrow";
+    renderLyric(m.title || "", m.artist || "", dur, clampedPos);
   } else {
+    renderLyric("", "", 0, 0);
     if (appBtn) appBtn.textContent = "Yandex Music";
     if (artEl) artEl.hidden = true;
     const granted = Boolean(m && m.permissionGranted);
@@ -1758,7 +2052,7 @@ for (const dialog of document.querySelectorAll("dialog")) {
 
 byId("settings-dialog").addEventListener("change", (event) => {
   const { name, value } = event.target;
-  if (name === "theme" || name === "mapSource") {
+  if (name === "theme" || name === "mapSource" || name === "traffic" || name === "lyrics" || name === "weather" || name === "speedLimit") {
     savePreference(name, value);
     applyPreferences();
   }
@@ -2341,6 +2635,10 @@ if (nativeLauncher && typeof nativeLauncher.vehicleTelemetry === "function") {
 }
 settings.theme = loadPreference("theme", ["dark", "light"]);
 settings.mapSource = loadPreference("mapSource", ["auto", "offline", "yandex"]);
+settings.traffic = loadPreference("traffic", ["on", "off"]);
+settings.lyrics = loadPreference("lyrics", ["on", "off"]);
+settings.weather = loadPreference("weather", ["on", "off"]);
+settings.speedLimit = loadPreference("speedLimit", ["off", "70", "100", "120"]);
 if (nativeOfflineMap) {
   byId("map-source-setting").hidden = false;
   refreshOfflineMap();
@@ -2348,6 +2646,10 @@ if (nativeOfflineMap) {
 if (nativeMapUpdate) {
   byId("map-update").hidden = false;
   byId("map-update-note").hidden = false;
+  if (typeof nativeLauncher.importMap === "function") {
+    byId("map-import").hidden = false;
+    byId("map-import").addEventListener("click", () => nativeLauncher.importMap());
+  }
   byId("map-update").addEventListener("click", () => {
     nativeLauncher.updateMap();
     runGuarded("map update", renderMapUpdate);
@@ -2423,10 +2725,10 @@ const healthSample = {
       unconfirmed: ["Umumiy kuchlanish: 534 V", "Izolyatsiya: 7 094 kΩ"] },
     { title: "12 V akkumulyator", tone: "ok", value: "13,7 V", notes: ["14 kunda: 13,7 → 13,7 V"] },
     { title: "Shinalar", tone: "warn", value: "2,08–2,22 bar", notes: ["Orqa chap: 14 kunda boshqalardan 0,13 bar ko‘p yo‘qotdi."] },
-    { title: "Texnik xizmat", tone: "ok", value: "20 001 km qoldi", notes: [] },
+    { title: "Texnik xizmat", tone: "muted", value: "O‘rnatilmagan", notes: ["Avtomobil xizmat oralig‘ini bermayapti. Muddatni servis daftarchasidan kuzating."] },
     { title: "Kuzov", tone: "ok", value: "Eshiklar yopiq", notes: ["Oynalar yopiq", "Lyuk yopiq"] },
     { title: "Motor", tone: "muted", value: "41 °C", notes: [], unconfirmed: ["Old motor: 41 °C", "Old invertor: 38 °C"] },
-    { title: "Nosozliklar", tone: "muted", value: "BYD hisobida: 0 ta", notes: [],
+    { title: "Nosozliklar", tone: "ok", value: "BYD hisobida: 0 ta", notes: ["Tormoz suyuqligi: me’yorda", "Zaryadlovchi: nosozlik yo‘q"],
       unconfirmed: ["Faol muammolar soni: 0", "Nosozlik ro‘yxati bo‘sh", "ABS signali: 0", "Airbag (SRS) signali: 0"] },
     { title: "Launcher aloqasi", tone: "ok", value: "Ishlayapti", notes: ["ADB xizmati ulangan"] },
   ],
@@ -2497,6 +2799,169 @@ function refreshHealth() {
   if (healthTone !== before && nativeVehicleStatus) renderNativeVehicleStatus();
 }
 
+const journalSample = {
+  parking: [
+    { from: Date.now() - 15 * 3600000, to: Date.now() - 3600000, minutes: 840, asleepMinutes: 838, startSoc: 41, endSoc: 40,
+      startKwh: 26.6, endKwh: 26.1, lostKwh: 0.5, lostSoc: 1, avgWatts: 36, socPerDay: 1.7, startRangeKm: 168, endRangeKm: 165, startV: 13.6, endV: 12.9 },
+    { from: Date.now() - 40 * 3600000, to: Date.now() - 38 * 3600000, minutes: 125, asleepMinutes: 122, startSoc: 58, endSoc: 58,
+      startKwh: 37.6, endKwh: 37.6, lostKwh: 0, lostSoc: 0 },
+  ],
+  charges: [
+    { startedAt: Date.now() - 62 * 3600000, endedAt: Date.now() - 53 * 3600000, minutes: 540, startSoc: 30, endSoc: 90, socGain: 60, kwh: 38.9, watched: false },
+    { startedAt: Date.now() - 130 * 3600000, endedAt: Date.now() - 129 * 3600000, minutes: 48, startSoc: 22, endSoc: 80, socGain: 58, kwh: 37.6, avgKw: 47, type: "DC", watched: true },
+  ],
+};
+const tripsSample = {
+  recentTrips: [
+    { startedAt: Date.now() - 2 * 3600000, endedAt: Date.now() - 3600000, distanceKm: 18.4, durationMinutes: 34, energyKwh: 3.1, startSocPct: 45, endSocPct: 41 },
+    { startedAt: Date.now() - 16 * 3600000, endedAt: Date.now() - 15.5 * 3600000, distanceKm: 7.2, durationMinutes: 19, energyKwh: 1.4, startSocPct: 43, endSocPct: 41 },
+  ],
+};
+
+function formatDuration(minutes) {
+  if (minutes < 60) return minutes + " daq";
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  if (hours < 24) return hours + " soat" + (rest ? " " + rest + " daq" : "");
+  const days = Math.floor(hours / 24);
+  return days + " kun" + (hours % 24 ? " " + (hours % 24) + " soat" : "");
+}
+
+function journalItem(title, lines) {
+  const item = document.createElement("li");
+  const head = document.createElement("strong");
+  head.className = "tabular";
+  head.textContent = title;
+  item.append(head);
+  for (const line of lines) {
+    const row = document.createElement("span");
+    row.className = "tabular";
+    row.textContent = line;
+    item.append(row);
+  }
+  return item;
+}
+
+function fillJournal(id, records, empty, build) {
+  const list = byId(id);
+  list.textContent = "";
+  if (!records.length) {
+    const item = document.createElement("li");
+    item.className = "journal-empty";
+    item.textContent = empty;
+    list.append(item);
+    return;
+  }
+  for (const record of records.slice(0, 6)) list.append(build(record));
+}
+
+function parkingItem(p) {
+  const lines = [];
+  if (typeof p.startSoc === "number" && typeof p.endSoc === "number") {
+    lines.push("Zaryad: " + formatVehicleNumber(p.startSoc) + "% → " + formatVehicleNumber(p.endSoc) + "%");
+  }
+  if (typeof p.startRangeKm === "number" && typeof p.endRangeKm === "number") {
+    lines.push("Masofa: " + formatVehicleNumber(p.startRangeKm) + " → " + formatVehicleNumber(p.endRangeKm) + "\u00a0km");
+  }
+  if (typeof p.avgWatts === "number") {
+    lines.push("O‘rtacha " + p.avgWatts + "\u00a0Vt" + (typeof p.socPerDay === "number" ? " · sutkasiga " + formatVehicleNumber(p.socPerDay) + "%" : ""));
+  }
+  if (typeof p.startV === "number" && typeof p.endV === "number") {
+    lines.push("12 V: " + formatVehicleNumber(p.startV) + " → " + formatVehicleNumber(p.endV) + "\u00a0V");
+  }
+  lines.push(formatFullChargeTime(p.from) + " dan");
+  let loss = "o‘zgarmadi";
+  if (typeof p.lostKwh === "number") {
+    if (p.lostKwh > 0) loss = "−" + formatVehicleNumber(p.lostKwh) + "\u00a0kWh";
+    else if (p.lostKwh < 0) loss = "+" + formatVehicleNumber(-p.lostKwh) + "\u00a0kWh (BMS qayta hisobladi)";
+  } else if (typeof p.lostSoc === "number" && p.lostSoc !== 0) {
+    loss = (p.lostSoc > 0 ? "−" : "+") + formatVehicleNumber(Math.abs(p.lostSoc)) + "%";
+  }
+  return journalItem(formatDuration(p.minutes) + " · " + loss, lines);
+}
+
+function chargeItem(c) {
+  const lines = [];
+  if (typeof c.startSoc === "number" && typeof c.endSoc === "number") {
+    lines.push("Zaryad: " + formatVehicleNumber(c.startSoc) + "% → " + formatVehicleNumber(c.endSoc) + "%");
+  }
+  if (c.watched) {
+    lines.push(formatDuration(c.minutes) + (typeof c.avgKw === "number" ? " · o‘rtacha " + formatVehicleNumber(c.avgKw) + "\u00a0kW" : ""));
+  } else {
+    lines.push("Launcher yopiq paytda zaryadlangan, davomiyligi noma’lum");
+  }
+  lines.push(formatFullChargeTime(c.watched ? c.startedAt : c.endedAt) + (c.watched ? " dan" : " da ko‘rildi"));
+  const gained = typeof c.kwh === "number" ? "+" + formatVehicleNumber(c.kwh) + "\u00a0kWh"
+    : "+" + formatVehicleNumber(c.socGain || 0) + "%";
+  return journalItem((c.type ? c.type + " · " : "") + gained, lines);
+}
+
+function tripItem(t) {
+  const lines = [formatDuration(t.durationMinutes)];
+  if (typeof t.energyKwh === "number" && t.energyKwh > 0) {
+    lines[0] += " · " + formatVehicleNumber(t.energyKwh) + "\u00a0kWh";
+    if (t.distanceKm >= 1) {
+      lines.push("Sarf: " + formatVehicleNumber(Math.round(t.energyKwh * 1000 / t.distanceKm) / 10) + "\u00a0kWh/100\u00a0km");
+    }
+  }
+  if (typeof t.startSocPct === "number" && typeof t.endSocPct === "number") {
+    lines.push("Zaryad: " + formatVehicleNumber(t.startSocPct) + "% → " + formatVehicleNumber(t.endSocPct) + "%");
+  }
+  lines.push(formatFullChargeTime(t.startedAt) + " dan");
+  return journalItem(formatVehicleNumber(t.distanceKm) + "\u00a0km", lines);
+}
+
+/** Average of the launcher's own recent trips, or null while they cover too little distance. */
+function ownConsumption(trips) {
+  let km = 0;
+  let kwh = 0;
+  for (const trip of trips) {
+    if (typeof trip.energyKwh !== "number" || trip.energyKwh <= 0 || trip.distanceKm < 1) continue;
+    km += trip.distanceKm;
+    kwh += trip.energyKwh;
+  }
+  return km >= 20 ? kwh * 100 / km : null;
+}
+
+function telemetryValue(name) {
+  if (!nativeLauncher) return name === "remainingEnergyKwh" ? 26.6 : null;
+  const reading = typeof vehicleValues === "object" && vehicleValues ? vehicleValues[name] : null;
+  return reading && typeof reading.value === "number" ? reading.value : null;
+}
+
+function renderJournal() {
+  const journal = journalState || (nativeJournal ? { parking: [], charges: [] } : journalSample);
+  const trips = nativeTrips ? (nativeTripsState && nativeTripsState.recentTrips) || [] : tripsSample.recentTrips;
+  const charges = (journal.activeCharge ? [journal.activeCharge] : []).concat(journal.charges || []);
+  fillJournal("journal-parking", journal.parking || [], "Hali yozuv yo‘q. Mashina kamida 20 daqiqa o‘chiq turgach paydo bo‘ladi.", parkingItem);
+  fillJournal("journal-charges", charges, "Hali zaryadlash qayd etilmagan.", chargeItem);
+  fillJournal("journal-trips", trips, "Hali safar qayd etilmagan.", tripItem);
+  byId("journal-note").textContent = (nativeJournal ? "" : "Namuna ma’lumotlari. ")
+    + "Launcher mashinani faqat ekranda turganida o‘qiydi: yozuvlar oxirgi va keyingi o‘qish orasidagi farqdan olinadi. "
+    + "1% zaryad taxminan 0,65 kWh, shuning uchun kichik yo‘qotishlar kWh bo‘yicha aniqroq ko‘rinadi.";
+  const average = ownConsumption(trips);
+  const remaining = telemetryValue("remainingEnergyKwh");
+  const row = byId("own-range-row");
+  row.hidden = average === null || remaining === null;
+  if (!row.hidden) {
+    byId("own-range").textContent = "≈ " + formatVehicleNumber(Math.round(remaining * 100 / average)) + "\u00a0km · "
+      + formatVehicleNumber(Math.round(average * 10) / 10) + "\u00a0kWh/100\u00a0km";
+  }
+}
+
+function refreshJournal() {
+  if (!nativeJournal) return;
+  const snapshot = nativeLauncher.vehicleJournal();
+  if (snapshot === lastJournalSnapshot) return;
+  try {
+    journalState = JSON.parse(snapshot);
+    lastJournalSnapshot = snapshot;
+    renderJournal();
+  } catch (invalid) {
+    // Keep the previous journal on screen.
+  }
+}
+
 function refreshNativeTrips() {
   if (!nativeTrips) return;
   const snapshot = nativeLauncher.vehicleTrips();
@@ -2505,6 +2970,7 @@ function refreshNativeTrips() {
     nativeTripsState = JSON.parse(snapshot);
     lastTripsSnapshot = snapshot;
     renderNativeTrips();
+    renderJournal();
   } catch (invalid) {
     // Ignore malformed snapshot
   }
@@ -2539,6 +3005,17 @@ if (nativeHealth) {
   renderHealth(healthSample);
 }
 
+refreshWeather();
+setInterval(() => {
+  if (!document.hidden) refreshWeather();
+}, 60000);
+renderJournal();
+if (nativeJournal) {
+  refreshJournal();
+  setInterval(() => {
+    if (!document.hidden) refreshJournal();
+  }, 2000);
+}
 if (nativeTrips) {
   refreshNativeTrips();
   document.addEventListener("visibilitychange", () => {

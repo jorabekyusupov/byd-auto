@@ -51,6 +51,9 @@ public final class MainActivity extends Activity {
     private final ExecutorService diagnostics = Executors.newSingleThreadExecutor();
     private AlertDialog diagnosticsDialog;
     private boolean diagnosticsRunning;
+    private static final int REQUEST_SAVE_REPORT = 41;
+    /** The report waiting for the place chosen in the system's own window. */
+    private String pendingReport;
     private AlertDialog micDialog;
     private boolean micBusy;
     private AlertDialog keyDialog;
@@ -299,7 +302,7 @@ public final class MainActivity extends Activity {
                 .setTitle(R.string.adb_title)
                 .setMessage(R.string.adb_intro)
                 .setNegativeButton(R.string.adb_close, null)
-                .setNeutralButton(R.string.adb_copy, null)
+                .setNeutralButton(R.string.adb_save, null)
                 .setPositiveButton(R.string.adb_start, null)
                 .create();
         dialog.setOnDismissListener(ignored -> diagnosticsDialog = null);
@@ -309,12 +312,7 @@ public final class MainActivity extends Activity {
         copyButton.setEnabled(false);
         copyButton.setOnClickListener(ignored -> {
             String text = latestReport[0];
-            if (text == null || text.isEmpty()) return;
-            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
-            if (clipboard != null) {
-                clipboard.setPrimaryClip(ClipData.newPlainText("BYD SDK Probe", text));
-                Toast.makeText(this, R.string.adb_copied, Toast.LENGTH_SHORT).show();
-            }
+            if (text != null && !text.isEmpty()) askWhereToSave(text);
         });
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
             if (diagnosticsRunning) return;
@@ -332,10 +330,12 @@ public final class MainActivity extends Activity {
                     }
                     dialog.setMessage(access + "\n\n" + getString(R.string.adb_reading_sdk));
                     telemetry.probe(probe -> {
-                        String report = DeviceDiagnostics.withTelemetry(
+                        String probed = DeviceDiagnostics.withTelemetry(
                                 getApplicationContext(), access, probe.telemetry(),
-                                probe.climateChecks(), probe.sdkProbe());
+                                probe.climateChecks(), probe.sdkProbe())
+                                + "\n\n" + launcherState();
                         diagnostics.execute(() -> {
+                            String report = probed + "\n\n[Xarita fayllari]\n" + mapUpdater.filesReport();
                             File saved = BydSdkProbe.export(getApplicationContext(), report);
                             String finalText = saved != null
                                     ? report + "\n\n" + getString(R.string.adb_saved_file, saved.getAbsolutePath())
@@ -352,6 +352,127 @@ public final class MainActivity extends Activity {
                     });
                 });
             });
+        });
+    }
+
+    /** What the launcher itself holds, so one file answers "what did it see" without a second visit. */
+    private String launcherState() {
+        boolean hasFix = false;
+        try {
+            hasFix = new JSONObject(location.snapshotJson()).optBoolean("hasFix", false);
+        } catch (org.json.JSONException ignored) {
+            // Reported as no fix.
+        }
+        File files = getExternalFilesDir(null);
+        String version = "?";
+        try {
+            android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            version = info.versionName + " (" + info.getLongVersionCode() + ")";
+        } catch (PackageManager.NameNotFoundException impossible) {
+            // The launcher is running, so its package exists.
+        }
+        return DeviceDiagnostics.launcherState(version,
+                Build.MANUFACTURER + " " + Build.MODEL + " · Android " + Build.VERSION.RELEASE
+                        + " (API " + Build.VERSION.SDK_INT + ") · " + String.join(",", Build.SUPPORTED_ABIS),
+                files != null ? files.getUsableSpace() : -1,
+                LauncherNotificationListener.isEnabled(this), hasFix,
+                new String[][]{
+                        {"Telemetriya", telemetry.snapshot()}, {"Holat", telemetry.statusSnapshot()},
+                        {"Iqlim", telemetry.climateSnapshot()}, {"Diagnostika xulosasi", telemetry.healthSnapshot()},
+                        {"Safarlar", telemetry.tripsSnapshot()}, {"Jurnal", telemetry.journalSnapshot()},
+                        {"Offline xarita", offlineTiles.infoJson()}, {"Xarita yangilanishi", mapUpdater.statusJson()},
+                });
+    }
+
+    /** Looks for map files on the USB disks and asks before the installed map is replaced. */
+    private void askMapImport() {
+        if (isFinishing() || isDestroyed()) return;
+        Toast.makeText(this, R.string.map_import_searching, Toast.LENGTH_SHORT).show();
+        diagnostics.execute(() -> {
+            java.util.List<MapImport.Found> found = mapUpdater.findOnDisks();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle(R.string.map_import_title);
+                if (found.isEmpty()) {
+                    dialog.setMessage(R.string.map_import_none).setPositiveButton(android.R.string.ok, null).show();
+                    return;
+                }
+                StringBuilder list = new StringBuilder();
+                for (MapImport.Found map : found) {
+                    list.append(getString(map.dark() ? R.string.map_import_dark : R.string.map_import_light,
+                            map.version() != null ? map.version() : getString(R.string.map_import_undated),
+                            map.size() / 1_000_000, map.file().getPath())).append("\n\n");
+                }
+                dialog.setMessage(list + getString(R.string.map_import_confirm))
+                        .setNegativeButton(R.string.adb_close, null)
+                        .setPositiveButton(R.string.map_import_start, (ignored, which) -> mapUpdater.importFromDisk(found))
+                        .show();
+            });
+        });
+    }
+
+    private void askWhereToSave(String text) {
+        if (isFinishing() || isDestroyed()) return;
+        java.util.List<ReportSaver.Target> targets = ReportSaver.targets(this);
+        String[] labels = new String[targets.size()];
+        for (int i = 0; i < labels.length; i++) labels[i] = targets.get(i).label();
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.report_where)
+                .setItems(labels, (ignored, which) -> saveReport(targets.get(which), text))
+                .setNegativeButton(R.string.adb_close, null)
+                .show();
+    }
+
+    private void saveReport(ReportSaver.Target target, String text) {
+        String name = ReportSaver.fileName(System.currentTimeMillis());
+        switch (target.kind()) {
+            case CLIPBOARD -> {
+                ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+                if (clipboard != null) {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("BYD Launcher", text));
+                    Toast.makeText(this, R.string.adb_copied, Toast.LENGTH_SHORT).show();
+                }
+            }
+            case PICKER -> {
+                pendingReport = text;
+                try {
+                    startActivityForResult(ReportSaver.pickerIntent(name), REQUEST_SAVE_REPORT);
+                } catch (ActivityNotFoundException missing) {
+                    pendingReport = null;
+                    showSaved(new ReportSaver.Saved(null, false));
+                }
+            }
+            case DOWNLOADS, DISK -> {
+                Toast.makeText(this, R.string.report_saving, Toast.LENGTH_SHORT).show();
+                diagnostics.execute(() -> {
+                    ReportSaver.Saved saved = target.kind() == ReportSaver.Kind.DISK
+                            ? ReportSaver.toDisk(target, name, text)
+                            : ReportSaver.toDownloads(getApplicationContext(), name, text);
+                    runOnUiThread(() -> showSaved(saved));
+                });
+            }
+        }
+    }
+
+    private void showSaved(ReportSaver.Saved saved) {
+        if (isFinishing() || isDestroyed()) return;
+        String message = saved.path() == null ? getString(R.string.report_failed)
+                : getString(saved.inAppFolder() ? R.string.report_saved_app_folder : R.string.report_saved, saved.path());
+        new AlertDialog.Builder(this).setMessage(message).setPositiveButton(android.R.string.ok, null).show();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_SAVE_REPORT) return;
+        String text = pendingReport;
+        pendingReport = null;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null || text == null) return;
+        android.net.Uri uri = data.getData();
+        diagnostics.execute(() -> {
+            boolean written = ReportSaver.write(getContentResolver(), uri, text);
+            String shown = uri.getLastPathSegment() != null ? uri.getLastPathSegment() : uri.toString();
+            runOnUiThread(() -> showSaved(new ReportSaver.Saved(written ? shown : null, false)));
         });
     }
 
@@ -513,6 +634,11 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String vehicleJournal() {
+            return telemetry.journalSnapshot();
+        }
+
+        @JavascriptInterface
         public boolean resetTrip(int slot) {
             return telemetry.resetTrip(slot);
         }
@@ -633,6 +759,11 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public void updateMap() {
             mapUpdater.updateNow();
+        }
+
+        @JavascriptInterface
+        public void importMap() {
+            runOnUiThread(MainActivity.this::askMapImport);
         }
 
         @JavascriptInterface

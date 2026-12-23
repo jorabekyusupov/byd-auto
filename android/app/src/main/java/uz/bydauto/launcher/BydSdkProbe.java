@@ -205,6 +205,10 @@ final class BydSdkProbe {
         controls.add(call0("Energy.getEnergyMode", energyDev, "getEnergyMode"));
         sections.put("Kengaytirilgan Iqlim va Sozlamalar (getterlar)", controls);
 
+        sections.put("Yangi o‘qishlar (2-bosqich · read-only)",
+                secondStage(sdk, charging, statistic, instrument, speed, gearbox, bodywork, tyre, ac, setting, ota));
+        sections.put("Tizim xususiyatlari (ADB)", systemState());
+        sections.put("O‘rnatilgan ilovalar va disklar (ADB)", installed());
         sections.put("Song Plus diagnostika maydonlari", diagnosticFields(sdk));
         sections.put("Nosozliklar (faqat o‘qish)", faults(instrument, gearbox, charging, ota));
         sections.put("Ogohlantirish signallari (nomi bo‘yicha)", alarms(sdk));
@@ -286,6 +290,127 @@ final class BydSdkProbe {
         }
         String spread = DiagnosticField.cellSpread(high, low);
         found.add(new Entry("Yacheykalar farqi", spread != null ? BydSdk.State.OK : BydSdk.State.NO_DATA, spread));
+        return found;
+    }
+
+    /**
+     * Getters other BYD projects rely on that this car was never asked for. Several earlier
+     * "method missing" rows were misspelt names; the right ones are tried here.
+     */
+    private static List<Entry> secondStage(BydSdk sdk, BydSdk.Device charging, BydSdk.Device statistic,
+                                           BydSdk.Device instrument, BydSdk.Device speed, BydSdk.Device gearbox,
+                                           BydSdk.Device bodywork, BydSdk.Device tyre, BydSdk.Device ac,
+                                           BydSdk.Device setting, BydSdk.Device ota) {
+        List<Entry> found = new ArrayList<>();
+        for (String method : List.of("getChargingPower", "getChargingCapacity", "getChargerState",
+                "getBatteryManagementDeviceState", "getChargingPortLockRebackState", "getDischargeRequestState",
+                "getChargingScheduleState", "getChargingScheduleEnableState", "getChargingScheduleTime")) {
+            found.add(call0("Charging." + method, charging, method));
+        }
+        found.add(callRange("Charging.getChargingCapState(1..2)", charging, "getChargingCapState", 1, 2));
+        found.add(call0("Statistic.getEVMileageValue", statistic, "getEVMileageValue"));
+        found.add(call0("Statistic.getInstantElecConValue", statistic, "getInstantElecConValue"));
+        found.add(call1("Statistic.getMileageNumber(2)", statistic, "getMileageNumber", 2));
+        found.add(call1("Statistic.getTravelTime(1)", statistic, "getTravelTime", 1));
+        found.add(call0("Instrument.getLast50KmPowerConsume", instrument, "getLast50KmPowerConsume"));
+        found.add(call0("Instrument.getChargePower", instrument, "getChargePower"));
+        found.add(callRange("Instrument.getMalfunctionInfo(1..23)", instrument, "getMalfunctionInfo", 1, 23));
+        found.add(callRange("Instrument.getMaintenanceInfo(1..2)", instrument, "getMaintenanceInfo", 1, 2));
+        found.add(callRange("Instrument.getUnit(1..4)", instrument, "getUnit", 1, 4));
+        found.add(call0("Speed.getAccelerateDeepness", speed, "getAccelerateDeepness"));
+        found.add(call0("Speed.getBrakeDeepness", speed, "getBrakeDeepness"));
+        found.add(call0("Gearbox.getParkBrakeSwitch", gearbox, "getParkBrakeSwitch"));
+        found.add(call0("Gearbox.getBrakePedalState", gearbox, "getBrakePedalState"));
+        found.add(call0("Bodywork.getAutoSystemState", bodywork, "getAutoSystemState"));
+        found.add(call0("Bodywork.getAlarmState", bodywork, "getAlarmState"));
+        found.add(call0("Bodywork.getAutoType", bodywork, "getAutoType"));
+        found.add(call0("Bodywork.getFuelElecLowPower", bodywork, "getFuelElecLowPower"));
+        found.add(callRange("Bodywork.getWindowState(1..4)", bodywork, "getWindowState", 1, 4));
+        found.add(callRange("Bodywork.getSteeringWheelValue(1..2)", bodywork, "getSteeringWheelValue", 1, 2));
+        found.add(callRange("Tyre.getTyrePressureState(1..4)", tyre, "getTyrePressureState", 1, 4));
+        found.add(callRange("Tyre.getTyreSignalState(1..4)", tyre, "getTyreSignalState", 1, 4));
+        found.add(call0("Tyre.getTyreTemperatureState", tyre, "getTyreTemperatureState"));
+        found.add(call0("Tyre.getTyreBatteryState", tyre, "getTyreBatteryState"));
+        found.add(call0("AC.getAcControlMode", ac, "getAcControlMode"));
+        found.add(call0("AC.getAcCompressorMode", ac, "getAcCompressorMode"));
+        found.add(call0("AC.getAcVentilationState", ac, "getAcVentilationState"));
+        found.add(call0("Setting.getDriveConfig", setting, "getDriveConfig"));
+        found.add(call0("Setting.getDrivingRecorderSwitchState", setting, "getDrivingRecorderSwitchState"));
+        found.add(call0("Ota.getLFDoorLockState", ota, "getLFDoorLockState"));
+        BydSdk.Device light = sdk.device(LIGHT, LIGHT_GET);
+        found.add(callRange("Light.getLightStatus(1..8)", light, "getLightStatus", 1, 8));
+        BydSdk.Device power = sdk.device(BydTelemetry.POWER, BydTelemetry.POWER_GET);
+        found.add(call0("Power.isCharging", power, "isCharging"));
+        found.add(call0("Power.getMcuStatus", power, "getMcuStatus"));
+        // Classes this car was never checked for.
+        BydSdk.Device doorLock = extra(sdk, "doorlock", "DoorLock");
+        found.add(callRange("DoorLock.getDoorLockStatus(1..5)", doorLock, "getDoorLockStatus", 1, 5));
+        BydSdk.Device belt = extra(sdk, "safetybelt", "SafetyBelt");
+        found.add(callRange("SafetyBelt.getSafetyBeltStatus(1..2)", belt, "getSafetyBeltStatus", 1, 2));
+        found.add(call1("SafetyBelt.getPassengerStatus(1)", belt, "getPassengerStatus", 1));
+        BydSdk.Device radar = extra(sdk, "radar", "Radar");
+        found.add(call0("Radar.getAllRadarProbeStates", radar, "getAllRadarProbeStates"));
+        found.add(call0("Radar.getAllRadarDistance", radar, "getAllRadarDistance"));
+        BydSdk.Device sensor = extra(sdk, "sensor", "Sensor");
+        found.add(call0("Sensor.getLightIntensity", sensor, "getLightIntensity"));
+        found.add(call0("Sensor.getSlope", sensor, "getSlope"));
+        BydSdk.Device engine = extra(sdk, "engine", "Engine");
+        found.add(call0("Engine.getEnginePower", engine, "getEnginePower"));
+        BydSdk.Device adas = extra(sdk, "adas", "ADAS");
+        found.add(call0("ADAS.getAVHState", adas, "getAVHState"));
+        return found;
+    }
+
+    private static BydSdk.Device extra(BydSdk sdk, String pack, String name) {
+        return sdk.device("android.hardware.bydauto." + pack + ".BYDAuto" + name + "Device",
+                "android.permission.BYDAUTO_" + name.toUpperCase(Locale.ROOT) + "_GET");
+    }
+
+    /** Fixed read-only query of what the head unit itself exposes outside the SDK. */
+    static final String SYSTEM_STATE_COMMAND =
+            "for p in sys.acc_status sys.edge.status.acc sys.byd.cdr_recording persist.sys.AutoType"
+                    + " ro.build.version.byd ro.product.cpu.abi; do echo \"$p=$(getprop $p)\"; done;"
+                    + " for f in /system/framework/bmmcamera.jar /system/lib64/libbmmcamera_jni.so;"
+                    + " do [ -e $f ] && echo \"$f=bor\" || echo \"$f=yo‘q\"; done;"
+                    + " echo \"tts=$(settings get secure tts_default_synth)\";"
+                    + " for s in auto accmodemanager bydcameramanager AutoContainer;"
+                    + " do echo \"service $s=$(service check $s | sed 's/.*: //')\"; done";
+
+    private static List<Entry> systemState() {
+        LoopbackAdb.Result result = LoopbackAdb.exec(SYSTEM_STATE_COMMAND);
+        if (result.status() != LoopbackAdb.Status.CONNECTED) {
+            return List.of(new Entry("getprop", BydSdk.State.NO_DATA, null));
+        }
+        return systemStateEntries(result.details());
+    }
+
+    /** Fixed read-only query: which BYD, voice, map and music apps exist, the screen and the disks. */
+    static final String INSTALLED_COMMAND =
+            "echo \"screen=$(wm size | sed 's/.*: //') $(wm density | sed 's/.*: //')dpi\";"
+                    + " echo \"uptime=$(uptime | sed 's/^ *//')\";"
+                    + " df -h /data /storage/emulated 2>/dev/null | sed 1d | awk '{print \"disk \"$6\"=\"$4\" bo‘sh / \"$2}';"
+                    + " sm list-volumes public 2>/dev/null | awk '{print \"volume \"$1\"=\"$2\" \"$3}';"
+                    + " pm list packages 2>/dev/null | sed 's/^package://'"
+                    + " | grep -iE 'byd|voice|tts|speech|yandex|autonavi|amap|music|diplus|dilink|camera|avc'"
+                    + " | sort | head -n 90 | awk '{print \"pkg \"$1\"=bor\"}'";
+
+    private static List<Entry> installed() {
+        LoopbackAdb.Result result = LoopbackAdb.exec(INSTALLED_COMMAND);
+        if (result.status() != LoopbackAdb.Status.CONNECTED) {
+            return List.of(new Entry("pm", BydSdk.State.NO_DATA, null));
+        }
+        return systemStateEntries(result.details());
+    }
+
+    static List<Entry> systemStateEntries(String output) {
+        List<Entry> found = new ArrayList<>();
+        for (String line : output.split("\\R")) {
+            int split = line.indexOf('=');
+            if (split <= 0) continue;
+            String value = shorten(line.substring(split + 1).trim());
+            found.add(new Entry(line.substring(0, split).trim(), BydSdk.State.OK, value.isEmpty() ? "bo‘sh" : value));
+        }
+        if (found.isEmpty()) found.add(new Entry("getprop", BydSdk.State.NO_DATA, null));
         return found;
     }
 

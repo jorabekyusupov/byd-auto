@@ -38,6 +38,7 @@ final class VehicleTelemetry {
     private final BydVehicleControl vehicleControl;
     private final VehicleDetail vehicleDetail;
     private final TripStore tripStore;
+    private final EnergyJournal journal;
     private final HealthHistory healthHistory;
     private final Map<String, Cached> cache = new HashMap<>();
     private final PollPlan plan = new PollPlan();
@@ -51,6 +52,7 @@ final class VehicleTelemetry {
     private volatile String climateSnapshot = CLIMATE_LOADING;
     private volatile String statusSnapshot = "{\"status\":\"loading\"}";
     private volatile String tripsSnapshot = "{}";
+    private volatile String journalSnapshot = "{}";
     private volatile String healthSnapshot = VehicleHealth.LOADING;
     /** False until every group was read once, so a missing value is not reported too early. */
     private boolean healthReady;
@@ -71,8 +73,10 @@ final class VehicleTelemetry {
         vehicleControl = new BydVehicleControl(appContext);
         vehicleDetail = new VehicleDetail(appContext);
         tripStore = new TripStore(appContext);
+        journal = new EnergyJournal(appContext);
         healthHistory = new HealthHistory(appContext);
         tripsSnapshot = tripStore.snapshotJson();
+        journalSnapshot = journal.snapshotJson();
     }
 
     String snapshot() {
@@ -93,6 +97,10 @@ final class VehicleTelemetry {
 
     String tripsSnapshot() {
         return tripsSnapshot;
+    }
+
+    String journalSnapshot() {
+        return journalSnapshot;
     }
 
     boolean resetTrip(int slot) {
@@ -331,6 +339,7 @@ final class VehicleTelemetry {
                     statusSnapshot = status;
                     // Read trips on the main thread so a reset made during the poll shows at once.
                     tripsSnapshot = tripStore.snapshotJson();
+                    journalSnapshot = journal.snapshotJson();
                     addLocalTrips(result.sampledAt());
                     publish();
                 };
@@ -375,6 +384,8 @@ final class VehicleTelemetry {
         String gear = null;
         double speedKmh = Double.NaN;
         boolean chargingActive = false;
+        String chargeType = null;
+        double auxV = Double.NaN;
         try {
             JSONObject st = new JSONObject(statusJson);
             if (st.has("gear") && !st.isNull("gear")) gear = st.optString("gear", null);
@@ -384,11 +395,23 @@ final class VehicleTelemetry {
                 totalKwh = cons.optDouble("totalEnergyKwh", Double.NaN);
             }
             JSONObject chg = st.optJSONObject("charging");
-            if (chg != null) chargingActive = chg.optBoolean("active", false);
+            if (chg != null) {
+                chargingActive = chg.optBoolean("active", false);
+                if (chg.has("type")) chargeType = chg.optString("type", null);
+            }
+            auxV = st.optDouble("auxBatteryV", Double.NaN);
         } catch (JSONException ignored) {
             // Proceed with available BYD telemetry values.
         }
         tripStore.observe(odoVal, totalKwh, socVal, gear, speedKmh, chargingActive, bydResult.sampledAt());
+        journal.observe(new EnergyJournal.Sample(System.currentTimeMillis(), SystemClock.elapsedRealtime(),
+                SystemClock.uptimeMillis(), odoVal, socVal, value(bydResult, "remainingEnergyKwh"),
+                value(bydResult, "estimatedRangeKm"), auxV, chargingActive, chargingActive ? chargeType : null));
+    }
+
+    private static double value(BydTelemetry.Result result, String metric) {
+        TelemetryReading reading = result.readings().get(metric);
+        return reading != null ? reading.value() : Double.NaN;
     }
 
     /** Takes the metrics of one group; a value missing this time stays, marked as old. */
