@@ -26,6 +26,10 @@ final class VehicleHealth {
     private static final double AUX_WARN_V = 12.0;
     private static final double AUX_DANGER_V = 11.5;
     private static final double AUX_FADE_V = 0.4;
+    // Chosen here, not taken from BYD: a healthy pack read 9 and 13 mV at 41–57% charge.
+    private static final double CELL_SPREAD_WARN_V = 0.150;
+    private static final double BATTERY_HOT_C = 50;
+    private static final double BATTERY_COLD_C = 0;
     private static final double SOH_WARN = 80;
     private static final double SOH_DANGER = 70;
     private static final double SERVICE_SOON_KM = 1_000;
@@ -151,11 +155,18 @@ final class VehicleHealth {
         double low = value(detail, DiagnosticField.CELL_LOW);
         String spread = DiagnosticField.cellSpread(high, low);
         if (spread != null) {
-            section.unconfirmed.add("Yacheykalar: " + number(low, 3) + "–" + number(high, 3) + " V, farqi " + spread);
+            section.notes.add("Yacheykalar: " + number(low, 3) + "–" + number(high, 3) + " V, farqi " + spread);
+            if (high - low >= CELL_SPREAD_WARN_V) {
+                section.raise(Tone.WARN, "Yacheykalar farqi katta. Takrorlansa, batareyani servisda tekshirtiring.");
+            }
         }
         double hot = value(detail, DiagnosticField.TEMP_HIGH);
         double cold = value(detail, DiagnosticField.TEMP_LOW);
-        if (hot >= cold) section.unconfirmed.add("Harorat: " + number(cold, 0) + "…" + number(hot, 0) + " °C");
+        if (hot >= cold) {
+            section.notes.add("Batareya harorati: " + number(cold, 0) + "…" + number(hot, 0) + " °C");
+            if (hot >= BATTERY_HOT_C) section.raise(Tone.WARN, "Batareya juda issiq.");
+            else if (cold < BATTERY_COLD_C) section.notes.add("Batareya sovuq: zaryadlash va rekuperatsiya sekinlashadi.");
+        }
         double volts = value(detail, DiagnosticField.PACK_VOLTAGE);
         if (Double.isFinite(volts)) section.unconfirmed.add("Umumiy kuchlanish: " + number(volts, 0) + " V");
         double insulation = value(detail, DiagnosticField.INSULATION);

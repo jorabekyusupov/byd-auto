@@ -100,6 +100,9 @@ final class DeviceDiagnostics {
         BydSdk sdk = BydSdk.get(context);
         report.append(context.getString(R.string.adb_transport,
                 sdk.transportName(), sdk.shellStatus())).append('\n');
+        if (!"connected".equals(sdk.shellStatus())) {
+            report.append(context.getString(R.string.adb_daemon_missing)).append('\n');
+        }
         SimpleDateFormat clock = new SimpleDateFormat("HH:mm:ss", Locale.ROOT);
         clock.setTimeZone(TimeZone.getTimeZone("Asia/Tashkent"));
         String time = clock.format(new Date(result.sampledAt()));

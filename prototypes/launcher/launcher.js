@@ -2419,8 +2419,8 @@ const healthDisclaimer = "Xulosa faqat shu yerdagi qiymatlarga asoslangan. ABS, 
 const healthSample = {
   status: "ready", tone: "warn", summary: "1 ta bo‘limga e’tibor bering", historyDays: 14,
   sections: [
-    { title: "Yuqori kuchlanishli batareya", tone: "ok", value: "91% SOH", notes: ["Hisoblangan sig‘im: ≈ 68,0 kWh", "Oxirgi 50 km sarfi: 16,4 kWh/100 km"],
-      unconfirmed: ["Yacheykalar: 3,323–3,326 V, farqi 3 mV", "Harorat: 22…24 °C", "Umumiy kuchlanish: 412 V", "Izolyatsiya: 26 303 kΩ"] },
+    { title: "Yuqori kuchlanishli batareya", tone: "ok", value: "91% SOH", notes: ["Hisoblangan sig‘im: ≈ 68,0 kWh", "Oxirgi 50 km sarfi: 16,4 kWh/100 km", "Yacheykalar: 3,224–3,237 V, farqi 13 mV", "Batareya harorati: 22…24 °C"],
+      unconfirmed: ["Umumiy kuchlanish: 534 V", "Izolyatsiya: 7 094 kΩ"] },
     { title: "12 V akkumulyator", tone: "ok", value: "13,7 V", notes: ["14 kunda: 13,7 → 13,7 V"] },
     { title: "Shinalar", tone: "warn", value: "2,08–2,22 bar", notes: ["Orqa chap: 14 kunda boshqalardan 0,13 bar ko‘p yo‘qotdi."] },
     { title: "Texnik xizmat", tone: "ok", value: "20 001 km qoldi", notes: [] },

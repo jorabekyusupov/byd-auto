@@ -140,6 +140,10 @@ final class VehicleTelemetry {
 
     void probe(Consumer<ProbeResult> complete) {
         worker.execute(() -> {
+            // Without the daemon every read below is refused, so wait for it first.
+            BydSdk sdk = BydSdk.get(appContext);
+            sdk.connectShell(2);
+            sdk.resumePausedReads();
             BydTelemetry.Result result = byd.read();
             Map<String, BydTelemetry.Check> climateChecks = climate.probe();
             BydSdkProbe.Report sdkProbe = BydSdkProbe.run(appContext);

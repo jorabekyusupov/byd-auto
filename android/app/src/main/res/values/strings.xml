@@ -61,6 +61,7 @@ O‘rtacha daraja: %3$s dB
     <string name="adb_active">faol</string>
     <string name="adb_inactive">o‘chiq</string>
     <string name="adb_transport">So‘nggi SDK transporti: %1$s · daemon: %2$s</string>
+    <string name="adb_daemon_missing">DIQQAT: SDK daemon ulanmadi. Quyidagi “ruxsat yo‘q” javoblari shuning oqibati, mashinaning nosozligi emas. 10–20 soniya kutib, “Tekshirish”ni qayta bosing.</string>
     <string name="adb_reading_sdk">BYD SDK qiymatlari o‘qilmoqda…</string>
     <string name="adb_target_confirmed">Song Plus EV · DiLink 3.0 qurilma profili mos</string>
     <string name="adb_sample">BYD SDK o‘qishi · %1$s</string>

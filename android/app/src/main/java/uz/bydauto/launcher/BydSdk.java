@@ -71,6 +71,8 @@ final class BydSdk {
     private static final String TAG = "BydSdk";
     private static final Class<?>[] NO_PARAMETERS = new Class<?>[0];
     private static final long SHELL_STICKY_MS = 60_000L;
+    /** Pause between daemon starts that a diagnostic run waits for. */
+    static final long SHELL_RETRY_PAUSE_MS = 2_000L;
     private static final long SLOW_READ_LOG_MS = 500L;
     private static final Map<String, Method> METHODS = new ConcurrentHashMap<>();
     private static final Set<String> MISSING_METHODS = ConcurrentHashMap.newKeySet();
@@ -181,6 +183,11 @@ final class BydSdk {
         Reply call(String className, String method, Class<?>[] parameterTypes,
                    Object[] arguments, boolean write);
         void invalidate(String className);
+
+        /** Tries to reach the daemon now, ignoring the back-off of an earlier failed start. */
+        default boolean connect() {
+            return true;
+        }
     }
 
     @SuppressLint("StaticFieldLeak")
@@ -248,6 +255,31 @@ final class BydSdk {
 
     String shellStatus() {
         return shell != null ? shell.status() : "off";
+    }
+
+    /**
+     * Blocks until the daemon answers or {@code attempts} starts have failed. A diagnostic
+     * run needs this: during the back-off after a failed start every read falls back to
+     * the direct transport, which has no BYD permission, so the whole report would say
+     * "denied" although nothing is wrong with the car.
+     */
+    boolean connectShell(int attempts) {
+        if (shell == null) return false;
+        for (int attempt = 0; attempt < attempts; attempt++) {
+            if (shell.connect()) return true;
+            if (attempt + 1 < attempts && !sleepQuietly(SHELL_RETRY_PAUSE_MS)) return false;
+        }
+        return false;
+    }
+
+    private static boolean sleepQuietly(long millis) {
+        try {
+            Thread.sleep(millis);
+            return true;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     /** True when the OEM SDK class can be loaded from the app classloader. */
@@ -783,6 +815,12 @@ final class BydSdk {
             byte[] secret = new byte[24];
             new SecureRandom().nextBytes(secret);
             this.token = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+        }
+
+        @Override
+        public synchronized boolean connect() {
+            nextAttemptAt = 0L;
+            return ensureLocked();
         }
 
         @Override

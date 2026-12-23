@@ -91,19 +91,38 @@ public class VehicleHealthTest {
         String plain = VehicleHealth.assess(car, telemetry(), empty(), CONNECTED, NO_DETAIL);
         assertEquals(6, new JSONObject(plain).getJSONArray("sections").length());
         VehicleDetail.Values detail = new VehicleDetail.Values(Map.of(
-                DiagnosticField.CELL_HIGH, 3.326, DiagnosticField.CELL_LOW, 3.001,
-                DiagnosticField.TEMP_HIGH, 70.0, DiagnosticField.TEMP_LOW, 20.0,
+                DiagnosticField.PACK_VOLTAGE, 900.0, DiagnosticField.INSULATION, 2.0,
                 DiagnosticField.MOTOR_TEMP, 170.0), Map.of("ABS", 1), true, 3);
         String json = VehicleHealth.assess(car, telemetry(), empty(), CONNECTED, detail);
         JSONObject root = new JSONObject(json);
         assertEquals("ok", root.getString("tone"));
         assertEquals("Tekshirilgan qiymatlar me’yorda", root.getString("summary"));
         assertEquals(8, root.getJSONArray("sections").length());
-        assertEquals("Yacheykalar: 3,001–3,326 V, farqi 325 mV",
+        assertEquals("Umumiy kuchlanish: 900 V",
                 section(json, "battery").getJSONArray("unconfirmed").getString(0));
         assertEquals("170 °C", section(json, "motor").getString("value"));
         assertEquals("muted", tone(json, "faults"));
         assertEquals("ABS signali: 1", section(json, "faults").getJSONArray("unconfirmed").getString(2));
+    }
+
+    @Test
+    public void cellSpreadAndBatteryTemperatureAreJudged() throws Exception {
+        JSONObject car = status(2.18, 2.10, 2.15, 2.15, 13.7);
+        String healthy = VehicleHealth.assess(car, telemetry(), empty(), CONNECTED, new VehicleDetail.Values(Map.of(
+                DiagnosticField.CELL_HIGH, 3.237, DiagnosticField.CELL_LOW, 3.224,
+                DiagnosticField.TEMP_HIGH, 2.0, DiagnosticField.TEMP_LOW, -1.0), Map.of(), null, null));
+        assertEquals("ok", tone(healthy, "battery"));
+        JSONArray notes = section(healthy, "battery").getJSONArray("notes");
+        assertEquals("Yacheykalar: 3,224–3,237 V, farqi 13 mV", notes.getString(1));
+        assertEquals("Batareya harorati: -1…2 °C", notes.getString(2));
+        assertTrue(notes.getString(3).startsWith("Batareya sovuq"));
+        assertEquals(0, section(healthy, "battery").getJSONArray("unconfirmed").length());
+
+        String uneven = VehicleHealth.assess(car, telemetry(), empty(), CONNECTED, new VehicleDetail.Values(Map.of(
+                DiagnosticField.CELL_HIGH, 3.326, DiagnosticField.CELL_LOW, 3.001,
+                DiagnosticField.TEMP_HIGH, 70.0, DiagnosticField.TEMP_LOW, 20.0), Map.of(), null, null));
+        assertEquals("warn", tone(uneven, "battery"));
+        assertTrue(section(uneven, "battery").getJSONArray("notes").toString().contains("Batareya juda issiq"));
     }
 
     @Test

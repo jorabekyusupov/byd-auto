@@ -79,6 +79,10 @@ final class VehicleDetail {
             int raw = sdk.device(signal[1], signal[2]).call(signal[3]).asInt();
             if (raw >= 0 && raw <= MAX_SIGNAL) found.put(signal[0], raw);
         }
+        for (DiagnosticField alarm : DiagnosticField.ALARMS) {
+            double flag = alarm.convert(alarm.read(sdk, alarm.resolve().value()).asDouble());
+            if (!Double.isNaN(flag)) found.put(alarm.title(), (int) flag);
+        }
         signals = Collections.unmodifiableMap(found);
         BydSdk.Reply list = sdk.device(BydTelemetry.INSTRUMENT, BydTelemetry.INSTRUMENT_GET).call("getMalfunctionList");
         malfunctions = list.isOk() ? hasEntries(list.value()) : null;
