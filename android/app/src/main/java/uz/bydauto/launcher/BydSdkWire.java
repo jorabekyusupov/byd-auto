@@ -214,6 +214,8 @@ final class BydSdkWire {
             case "boolean[]" -> boolean[].class;
             case "byte[]" -> byte[].class;
             case "java.lang.String" -> String.class;
+            // The parameter that says which number type a feature read should return.
+            case "class" -> Class.class;
             default -> throw new JSONException("Unsupported parameter type: " + name);
         };
     }
@@ -234,6 +236,16 @@ final class BydSdkWire {
             return text.isEmpty() ? '\0' : text.charAt(0);
         }
         if (type == String.class) return String.valueOf(raw);
+        if (type == Class.class) {
+            // Only the number types a read can ask for; never a class looked up by name.
+            return switch (String.valueOf(raw)) {
+                case "class:int" -> int.class;
+                case "class:long" -> long.class;
+                case "class:double" -> double.class;
+                case "class:float" -> float.class;
+                default -> throw new JSONException("Unsupported class argument: " + raw);
+            };
+        }
         if (type == int[].class) {
             JSONArray array = (JSONArray) raw;
             int[] values = new int[array.length()];

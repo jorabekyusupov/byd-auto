@@ -16,7 +16,9 @@ const assets = new Map([
   ["/launcher.css", "text/css; charset=utf-8"],
   ["/launcher.js", "text/javascript; charset=utf-8"],
   ["/assistant.js", "text/javascript; charset=utf-8"],
-  ["/assets/atlas.jpg", "image/jpeg"],
+  ["/car3d.js", "text/javascript; charset=utf-8"],
+  ["/assets/car.webp", "image/webp"],
+  ["/assets/song-plus.glb", "model/gltf-binary"],
   ["/assets/symbols.woff2", "font/woff2"],
   ["/assets/type.woff2", "font/woff2"],
 ]);

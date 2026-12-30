@@ -41,6 +41,23 @@ public class BydSdkWireTest {
         assertArrayEquals(new int[]{1, 2}, (int[]) args[3]);
     }
 
+    @Test
+    public void numberTypeArgumentOfAFeatureReadRoundTrips() throws JSONException {
+        Class<?>[] types = {int[].class, Class.class};
+        Class<?>[] decodedTypes = BydSdkWire.decodeTypes(BydSdkWire.encodeTypes(types));
+        assertArrayEquals(types, decodedTypes);
+        Object[] decoded = BydSdkWire.decodeArguments(
+                BydSdkWire.encodeArguments(new Object[]{new int[]{7}, double.class}), decodedTypes);
+        assertArrayEquals(new int[]{7}, (int[]) decoded[0]);
+        assertEquals(double.class, decoded[1]);
+    }
+
+    @Test(expected = JSONException.class)
+    public void aClassArgumentThatIsNotANumberTypeIsRejected() throws JSONException {
+        BydSdkWire.decodeArguments(BydSdkWire.encodeArguments(new Object[]{String.class}),
+                new Class<?>[]{Class.class});
+    }
+
     @Test(expected = JSONException.class)
     public void arbitraryClassTypesAreRejected() throws JSONException {
         BydSdkWire.decodeTypes(new JSONArray().put("java.lang.Runtime"));

@@ -22,11 +22,10 @@ import java.util.Set;
 
 /**
  * Discovers installed navigation, media, and head-unit apps on DiLink 3.0 and builds
- * clean launch / deep-link intents for Yandex Navigator, Yandex Maps, Yandex Music,
+ * clean launch / deep-link intents for Yandex Navigator, Yandex Maps,
  * DiAuto, and user-installed apps.
  */
 final class AppCatalog {
-    static final String YANDEX_MUSIC = "ru.yandex.music";
     static final String YANDEX_NAVI = "ru.yandex.yandexnavi";
     static final String YANDEX_MAPS = "ru.yandex.yandexmaps";
     static final String GOOGLE_MAPS = "com.google.android.apps.maps";
@@ -49,18 +48,6 @@ final class AppCatalog {
         if (isInstalled(YANDEX_NAVI)) return YANDEX_NAVI;
         if (isInstalled(YANDEX_MAPS)) return YANDEX_MAPS;
         if (isInstalled(GOOGLE_MAPS)) return GOOGLE_MAPS;
-        return null;
-    }
-
-    String resolveMusicPackage(String activeMediaPackage) {
-        // The phone is playing through DiAuto: open DiAuto, not the local player.
-        if (DIAUTO.equals(activeMediaPackage) && isInstalled(DIAUTO)) return DIAUTO;
-        if (isInstalled(YANDEX_MUSIC)) return YANDEX_MUSIC;
-        if (activeMediaPackage != null && !activeMediaPackage.isEmpty()
-                && !activeMediaPackage.equals(appContext.getPackageName())
-                && isInstalled(activeMediaPackage)) {
-            return activeMediaPackage;
-        }
         return null;
     }
 
@@ -139,7 +126,6 @@ final class AppCatalog {
     String snapshotJson() {
         JSONObject root = new JSONObject();
         try {
-            root.put("music", isInstalled(YANDEX_MUSIC));
             root.put("navigator", isInstalled(YANDEX_NAVI));
             root.put("maps", isInstalled(YANDEX_MAPS));
             root.put("googleMaps", isInstalled(GOOGLE_MAPS));

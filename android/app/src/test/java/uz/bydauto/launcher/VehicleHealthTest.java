@@ -75,12 +75,12 @@ public class VehicleHealthTest {
     public void signalsNamedByTheSdkAreDecoded() throws Exception {
         JSONObject car = status(2.18, 2.10, 2.15, 2.15, 13.7);
         VehicleDetail.Values healthy = new VehicleDetail.Values(Map.of(),
-                Map.of(VehicleDetail.BRAKE_FLUID, 2, VehicleDetail.CHARGER, 1), null, null);
+                Map.of(VehicleDetail.BRAKE_FLUID, 2, VehicleDetail.CHARGER, 1), null, null, Map.of());
         String fine = VehicleHealth.assess(car, telemetry(), empty(), CONNECTED, healthy);
         assertEquals("ok", tone(fine, "faults"));
         assertEquals(0, section(fine, "faults").getJSONArray("unconfirmed").length());
         VehicleDetail.Values low = new VehicleDetail.Values(Map.of(),
-                Map.of(VehicleDetail.BRAKE_FLUID, 1, VehicleDetail.CHARGER, 0), null, null);
+                Map.of(VehicleDetail.BRAKE_FLUID, 1, VehicleDetail.CHARGER, 0), null, null, Map.of());
         String bad = VehicleHealth.assess(car, telemetry(), empty(), CONNECTED, low);
         assertEquals("warn", tone(bad, "faults"));
         assertEquals("Zaryadlovchi signali: 0", section(bad, "faults").getJSONArray("unconfirmed").getString(0));
@@ -118,12 +118,13 @@ public class VehicleHealthTest {
         assertEquals(6, new JSONObject(plain).getJSONArray("sections").length());
         VehicleDetail.Values detail = new VehicleDetail.Values(Map.of(
                 DiagnosticField.PACK_VOLTAGE, 900.0, DiagnosticField.INSULATION, 2.0,
-                DiagnosticField.MOTOR_TEMP, 170.0), Map.of("ABS", 1), true, 3);
+                DiagnosticField.MOTOR_TEMP, 170.0), Map.of("ABS", 1), true, 3, Map.of("Tormoz pedali", "31"));
         String json = VehicleHealth.assess(car, telemetry(), empty(), CONNECTED, detail);
         JSONObject root = new JSONObject(json);
         assertEquals("ok", root.getString("tone"));
         assertEquals("Tekshirilgan qiymatlar me’yorda", root.getString("summary"));
-        assertEquals(8, root.getJSONArray("sections").length());
+        assertEquals(9, root.getJSONArray("sections").length());
+        assertEquals("Tormoz pedali: 31 %", section(json, "signals").getJSONArray("notes").getString(0));
         assertEquals("Umumiy kuchlanish: 900 V",
                 section(json, "battery").getJSONArray("unconfirmed").getString(0));
         assertEquals("170 °C", section(json, "motor").getString("value"));
@@ -136,7 +137,7 @@ public class VehicleHealthTest {
         JSONObject car = status(2.18, 2.10, 2.15, 2.15, 13.7);
         String healthy = VehicleHealth.assess(car, telemetry(), empty(), CONNECTED, new VehicleDetail.Values(Map.of(
                 DiagnosticField.CELL_HIGH, 3.237, DiagnosticField.CELL_LOW, 3.224,
-                DiagnosticField.TEMP_HIGH, 2.0, DiagnosticField.TEMP_LOW, -1.0), Map.of(), null, null));
+                DiagnosticField.TEMP_HIGH, 2.0, DiagnosticField.TEMP_LOW, -1.0), Map.of(), null, null, Map.of()));
         assertEquals("ok", tone(healthy, "battery"));
         JSONArray notes = section(healthy, "battery").getJSONArray("notes");
         assertEquals("Yacheykalar: 3,224–3,237 V, farqi 13 mV", notes.getString(1));
@@ -146,7 +147,7 @@ public class VehicleHealthTest {
 
         String uneven = VehicleHealth.assess(car, telemetry(), empty(), CONNECTED, new VehicleDetail.Values(Map.of(
                 DiagnosticField.CELL_HIGH, 3.326, DiagnosticField.CELL_LOW, 3.001,
-                DiagnosticField.TEMP_HIGH, 70.0, DiagnosticField.TEMP_LOW, 20.0), Map.of(), null, null));
+                DiagnosticField.TEMP_HIGH, 70.0, DiagnosticField.TEMP_LOW, 20.0), Map.of(), null, null, Map.of()));
         assertEquals("warn", tone(uneven, "battery"));
         assertTrue(section(uneven, "battery").getJSONArray("notes").toString().contains("Batareya juda issiq"));
     }
@@ -226,5 +227,27 @@ public class VehicleHealthTest {
     @Test
     public void detailProbeCallsOnlyNumericGetters() {
         assertEquals(Set.of("getMaxCellVoltage", "getCellTemps"), BydSdkProbe.detailGetters(FakeDevice.class));
+    }
+
+    @Test
+    public void lockBeltAndAvhCodesSeenOnTheCarAreNamed() {
+        assertEquals("Eshiklar qulflangan", VehicleHealth.decodedLive("Eshik qulflari (1–5)", "2, 2, 2, 2, 2"));
+        assertEquals("Eshiklar qulflanmagan", VehicleHealth.decodedLive("Eshik qulflari (1–5)", "1, 1, 1, 1, 2"));
+        assertEquals("Eshiklar: 3 tasi qulflangan", VehicleHealth.decodedLive("Eshik qulflari (1–5)", "1, 2, 2, 2, 2"));
+        assertEquals(null, VehicleHealth.decodedLive("Eshik qulflari (1–5)", "0, 2, 2, 2, 2"));
+        assertEquals("Kamar taqilgan: yo‘lovchi", VehicleHealth.decodedLive("Xavfsizlik kamarlari (1–2)", "0, 1"));
+        assertEquals("Kamarlar taqilmagan", VehicleHealth.decodedLive("Xavfsizlik kamarlari (1–2)", "0, 0"));
+        assertEquals("AVH yoqilgan", VehicleHealth.decodedLive("Avtomatik ushlab turish (AVH)", "1"));
+        assertEquals("Chiroqlar: gabarit, yaqin", VehicleHealth.decodedLive("Chiroqlar (1–8)", "1, 1, 0, 0, 0, 0, 0, 0"));
+        assertEquals("Chiroqlar o‘chiq", VehicleHealth.decodedLive("Chiroqlar (1–8)", "0, 0, 0, 0, 0, 0, 0, 0"));
+        assertEquals("Batareya toki: 112,6 A", VehicleHealth.decodedLive("Batareya toki (xom)", "6126"));
+        assertEquals("Batareya toki: -27,8 A", VehicleHealth.decodedLive("Batareya toki (xom)", "4722"));
+        assertEquals(null, VehicleHealth.decodedLive("Batareya toki (xom)", "0"));
+        assertEquals("Tormoz qo‘yib yuborilgan", VehicleHealth.decodedLive("Tormoz pedali holati", "2"));
+        assertEquals("To‘xtash tormozi yoqilgan", VehicleHealth.decodedLive("To‘xtash tormozi", "1"));
+        assertEquals("Old yo‘lovchi o‘rindig‘i band", VehicleHealth.decodedLive("Old yo‘lovchi o‘rindig‘i", "1"));
+        assertEquals("Gaz pedali: 70 %", VehicleHealth.decodedLive("Gaz pedali", "70"));
+        assertEquals("Motor quvvati: 52 kW", VehicleHealth.decodedLive("Motor quvvati", "52"));
+        assertEquals(null, VehicleHealth.decodedLive("Chiroqlar (1–8)", "3, 0, 0, 0, 0, 0, 0, 0"));
     }
 }

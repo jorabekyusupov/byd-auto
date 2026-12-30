@@ -43,7 +43,11 @@ final class VehicleTelemetry {
     private final Map<String, Cached> cache = new HashMap<>();
     private final PollPlan plan = new PollPlan();
     private final Runnable poll = this::pollNext;
+    private static VehicleTelemetry shared;
+    /** Reading goes on while the home screen is in front or the bar over DiAuto asks for it. */
     private boolean visible;
+    private boolean foreground;
+    private boolean background;
     private boolean polling;
     private boolean climateCommandPending;
     private boolean vehicleCommandPending;
@@ -51,6 +55,7 @@ final class VehicleTelemetry {
     private volatile String snapshot = "{\"byd\":\"loading\",\"values\":{}}";
     private volatile String climateSnapshot = CLIMATE_LOADING;
     private volatile String statusSnapshot = "{\"status\":\"loading\"}";
+    private volatile String pollTimings = "hali o‘lchanmagan";
     private volatile String tripsSnapshot = "{}";
     private volatile String journalSnapshot = "{}";
     private volatile String healthSnapshot = VehicleHealth.LOADING;
@@ -65,7 +70,13 @@ final class VehicleTelemetry {
 
     private record Cached(TelemetryReading reading, long receivedElapsed) {}
 
-    VehicleTelemetry(Context context) {
+    /** One reader for the process: the home screen and the bar over DiAuto share its values. */
+    static synchronized VehicleTelemetry shared(Context context) {
+        if (shared == null) shared = new VehicleTelemetry(context);
+        return shared;
+    }
+
+    private VehicleTelemetry(Context context) {
         appContext = context.getApplicationContext();
         byd = new BydTelemetry(appContext);
         climate = new BydClimate(appContext);
@@ -89,6 +100,11 @@ final class VehicleTelemetry {
 
     String statusSnapshot() {
         return statusSnapshot;
+    }
+
+    /** How long each group of reads took over the last minute or so, for the diagnostic report. */
+    String pollTimings() {
+        return pollTimings;
     }
 
     String healthSnapshot() {
@@ -120,6 +136,24 @@ final class VehicleTelemetry {
     }
 
     void resume() {
+        foreground = true;
+        start();
+    }
+
+    void pause() {
+        foreground = false;
+        if (!background) stop();
+    }
+
+    /** Main thread. Keeps reading with the home screen hidden, so a drive behind DiAuto is counted. */
+    void keepInBackground(boolean keep) {
+        background = keep;
+        if (keep) start();
+        else if (!foreground) stop();
+    }
+
+    private void start() {
+        if (visible) return;
         visible = true;
         generation++;
         plan.restart();
@@ -127,7 +161,8 @@ final class VehicleTelemetry {
         main.post(poll);
     }
 
-    void pause() {
+    private void stop() {
+        if (!visible) return;
         visible = false;
         generation++;
         climateSnapshot = CLIMATE_LOADING;
@@ -136,11 +171,6 @@ final class VehicleTelemetry {
         healthReady = false;
         detail = VehicleDetail.Values.NONE;
         main.removeCallbacks(poll);
-    }
-
-    void close() {
-        pause();
-        worker.shutdownNow();
     }
 
     record ProbeResult(BydTelemetry.Result telemetry, Map<String, BydTelemetry.Check> climateChecks,
@@ -245,7 +275,10 @@ final class VehicleTelemetry {
         long now = SystemClock.elapsedRealtime();
         if (now >= nextReportAt) {
             String report = plan.report();
-            if (!report.isEmpty()) Log.i(TAG, "poll " + report);
+            if (!report.isEmpty()) {
+                Log.i(TAG, "poll " + report);
+                pollTimings = report;
+            }
             nextReportAt = now + REPORT_MS;
         }
         PollPlan.Group group = plan.next(now);

@@ -53,7 +53,7 @@ final class BydSdkProbe {
     static final String OTA = "android.hardware.bydauto.ota.BYDAutoOtaDevice";
     static final String OTA_GET = "android.permission.BYDAUTO_OTA_GET";
 
-    private static final int STATISTIC_DEVICE_TYPE = 1014;
+    static final int STATISTIC_DEVICE_TYPE = 1014;
     private static final int MAX_DETAILS = 80;
     private static final int MAX_TEXT = 400;
     /** Fixed read-only query: only issue and service rows, never the rest of the provider. */
@@ -207,6 +207,7 @@ final class BydSdkProbe {
 
         sections.put("Yangi o‘qishlar (2-bosqich · read-only)",
                 secondStage(sdk, charging, statistic, instrument, speed, gearbox, bodywork, tyre, ac, setting, ota));
+        sections.put("Boshqa BYD loyihalaridan olingan o‘qishlar (sinov)", research(sdk));
         sections.put("Tizim xususiyatlari (ADB)", systemState());
         sections.put("O‘rnatilgan ilovalar va disklar (ADB)", installed());
         sections.put("Song Plus diagnostika maydonlari", diagnosticFields(sdk));
@@ -361,7 +362,83 @@ final class BydSdkProbe {
         return found;
     }
 
-    private static BydSdk.Device extra(BydSdk sdk, String pack, String name) {
+    /**
+     * Readings other open projects (BYDMate, Panoptes, byd-trip-stats, byd-dolphin-hacking) take from
+     * BYD cars that this car was never asked for. Their numbers differ between platforms, so every
+     * feature is found by its name in this car's own SDK and never by a number from another model.
+     * {name pattern, package, class, device type}. Read only; none was confirmed on a Song Plus EV.
+     */
+    private static final String[][] RESEARCH_FEATURES = {
+            {"^ENGINE_(FRONT|REAR)_MOTOR_(SPEED|TORQUE)$|^ENGINE_POWER$|^ENGINE_SPEED(_GB|_ALT)?$", "engine", "Engine", "1012"},
+            {"^CHARGING_CHARGE_CURRENT$|^CHARGING_(REAR_)?DRIVER_MOTOR_CURRENT$", "charging", "Charging", "1009"},
+            {"^SPEED_(ACCELERATOR|BRAKE)_S$", "speed", "Speed", "1013"},
+            {"^LIGHT_(TURN_SIGNAL|LOW_BEAM|HIGH_BEAM|SIDE)_LIGHT$|^LIGHT_CMD_DAY_RUNNING_LIGHT_STATE$", "light", "Light", "1004"},
+            {"^SETTING_TARGET_DRIVING_MODE$", "setting", "Setting", "1023"},
+            {"^INSTRUMENT_2IN1_(LF|RF|LB|RB)_TYRE_TEMPERATURE$|^INSTRUMENT_UNIT_PRESSURE$", "instrument", "Instrument", "1007"},
+            {"^SAFETY_BELT_PASSENGER_COMMAND_", "safetybelt", "SafetyBelt", "1042"},
+            {"^WIPER_RELAY_STATE$", "wiper", "Wiper", "1046"},
+            {"^ADAS_ACC_MODE$", "adas", "ADAS", "1038"},
+    };
+    /** {package, class, getter}, then an optional first and last index. Text getters such as the VIN are left out. */
+    private static final String[][] RESEARCH_GETTERS = {
+            {"light", "Light", "getTurnLightFlashState"},
+            {"light", "Light", "getLightAutoStatus"},
+            {"light", "Light", "getTurnLightState", "1", "2"},
+            {"engine", "Engine", "getEngineSpeed"},
+            {"engine", "Engine", "getEngineCoolantLevel"},
+            {"energy", "Energy", "getEnergyState"},
+            {"instrument", "Instrument", "getSportModeState"},
+            {"instrument", "Instrument", "getPowerUnit"},
+            {"ota", "Ota", "getBatteryVoltage", "0", "0"},
+            {"charging", "Charging", "getRemainChargingTime"},
+            {"tyre", "Tyre", "getTyreBatteryValue", "1", "4"},
+            {"tyre", "Tyre", "getTyreTemperatureValue", "1", "4"},
+            {"ac", "Ac", "getTemprature", "1", "4"},
+            {"safetybelt", "SafetyBelt", "getPassengerStatus", "1", "5"},
+            {"sensor", "Sensor", "getTemperatureSensorValue"},
+            {"sensor", "Sensor", "getHumiditySensorValue"},
+            {"speed", "Speed", "getWheelSpeed", "1", "4"},
+    };
+
+    private static List<Entry> research(BydSdk sdk) {
+        List<Entry> found = new ArrayList<>();
+        for (String[] row : RESEARCH_FEATURES) {
+            Map<String, Integer> ids = featureIds(Pattern.compile(row[0]), "", "$" + row[2],
+                    "$" + row[2].charAt(0) + row[2].substring(1).toLowerCase(Locale.ROOT));
+            if (ids.isEmpty()) {
+                found.add(new Entry(row[2] + " · " + row[0], BydSdk.State.OK, "bu nomlar SDK’da yo‘q"));
+                continue;
+            }
+            BydSdk.Device device = extra(sdk, row[1], row[2]);
+            int type = Integer.parseInt(row[3]);
+            ids.forEach((name, id) -> {
+                if (found.size() >= MAX_DETAILS) return;
+                String label = name + " 0x" + Integer.toHexString(id);
+                BydSdk.Reply whole = readFeature(device, type, id);
+                // Torque, power and current are fractions on other models; the whole-number read loses them.
+                BydSdk.Reply exact = device.call("get", new Class<?>[]{int[].class, Class.class},
+                        new int[]{id}, double.class);
+                String value = (whole.isOk() ? formatValue(whole.value()) : stateText(whole))
+                        + " · aniq: " + (exact.isOk() ? formatValue(exact.value()) : stateText(exact));
+                found.add(new Entry(label, whole.isOk() || exact.isOk() ? BydSdk.State.OK : whole.state(),
+                        whole.isOk() || exact.isOk() ? value : null));
+            });
+        }
+        for (String[] row : RESEARCH_GETTERS) {
+            BydSdk.Device device = extra(sdk, row[0], row[1]);
+            String label = row[1] + "." + row[2];
+            if (row.length == 3) found.add(call0(label, device, row[2]));
+            else found.add(callRange(label + "(" + row[3] + ".." + row[4] + ")", device, row[2],
+                    Integer.parseInt(row[3]), Integer.parseInt(row[4])));
+        }
+        return found;
+    }
+
+    private static String stateText(BydSdk.Reply reply) {
+        return reply.state().name().toLowerCase(Locale.ROOT);
+    }
+
+    static BydSdk.Device extra(BydSdk sdk, String pack, String name) {
         return sdk.device("android.hardware.bydauto." + pack + ".BYDAuto" + name + "Device",
                 "android.permission.BYDAUTO_" + name.toUpperCase(Locale.ROOT) + "_GET");
     }
@@ -373,7 +450,7 @@ final class BydSdkProbe {
                     + " for f in /system/framework/bmmcamera.jar /system/lib64/libbmmcamera_jni.so;"
                     + " do [ -e $f ] && echo \"$f=bor\" || echo \"$f=yo‘q\"; done;"
                     + " echo \"tts=$(settings get secure tts_default_synth)\";"
-                    + " for s in auto accmodemanager bydcameramanager AutoContainer;"
+                    + " for s in autoservice auto diagnosticsrv airconditioning accmodemanager bydcameramanager IBYDCDRService AutoContainer;"
                     + " do echo \"service $s=$(service check $s | sed 's/.*: //')\"; done";
 
     private static List<Entry> systemState() {
@@ -500,7 +577,7 @@ final class BydSdkProbe {
         return found;
     }
 
-    private static Map<String, Integer> featureIds(Pattern wanted, String... groups) {
+    static Map<String, Integer> featureIds(Pattern wanted, String... groups) {
         Map<String, Integer> ids = new TreeMap<>();
         for (String suffix : groups) {
             try {

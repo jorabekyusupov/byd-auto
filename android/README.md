@@ -24,76 +24,25 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 
 APK’ni BYD fayl menejeri orqali ham o‘rnatish mumkin. Ilovalar ro‘yxatidan **BYD Launcher**’ni oching. Sinov versiyasi debug kaliti bilan imzolangan va odatiy ilova sifatida ochiladi. Android Home roli 7-bosqichga tegishli. [Launcher yo‘l xaritasi](../docs/knowledge/integrations/product.md#launcher-yaratish-bosqichlari)
 
-Gradle prototip CSS’dagi `clamp()` chegaralaridan WebView 74 uchun media qoidalarini hosil qiladi. Tugmalar oralig‘i, musiqa muqovasi va xarita qatlamlari uchun moslik umumiy HTML va CSS’da saqlanadi.
+Gradle prototip CSS’dagi `clamp()` chegaralaridan WebView 74 uchun media qoidalarini hosil qiladi. Tugmalar oralig‘i va musiqa muqovasi uchun moslik umumiy HTML va CSS’da saqlanadi.
 
-## Offline xarita
+## Bosh ekrandagi 3D avtomobil
 
-Internet uzilganda bosh ekran xaritasi OpenStreetMap plitalariga o‘tadi, internet qaytganda Yandex’ga qaytadi. Rejim **Sozlamalar → Bosh ekran xaritasi** da tanlanadi: Avto, Offline yoki Yandex. Yandex plitalari saqlanmaydi.
+0.5.0 dan boshlab bosh ekranda xarita yo‘q: navigatsiya DiAuto (Android Auto) orqali ishlatiladi. Uning o‘rnida
+Song Plus EV’ning 3D modeli turadi.
 
-Xarita butun O‘zbekistonni qamraydi: zoom 11–14 hamma joyda, aholi yashaydigan joylarda 15–16, zich shaharlarda 17 gacha. Chuqurroq zoom’da oxirgi plita kattalashtiriladi.
+- **Eshiklar, kapot va bagaj** mashinadagi holatni takrorlaydi. Ular tezlik bilan birga, har soniyada o‘qiladi.
+- Panel burchagidagi tugma **diagnostika ko‘rinishini** yoqadi: kuzov shaffoflashadi, batareya, motor, invertor va
+  12 V akkumulyator ko‘rinadi, diagnostika xulosasi shu qismlar va shinalar ustidagi nuqtalarda chiqadi. Joyi yo‘q
+  bo‘limlar (nosozliklar, texnik xizmat, kuzov, launcher aloqasi) panel pastida ro‘yxat bo‘lib turadi.
+- Oddiy ko‘rinishda nuqta faqat e’tibor kerak bo‘lganda chiqadi.
+- Tezlik 3 km/soatdan oshsa, model aylanmaydi va kartalar yopiladi.
+- Barcha qiymatlar eskirgan bo‘lsa, model xiralashadi va holat qatorida “ma’lumot eskirgan” yozuvi chiqadi.
+- WebGL ishlamasa yoki model yuklanmasa, o‘sha mashinaning rasmi ko‘rsatiladi; holat qatori va ro‘yxat ishlayveradi.
 
-### Yangilanish
-
-- [GitHub Actions ishi](../.github/workflows/offline-map.yml) har oy yangi OSM ma’lumotidan xarita yasaydi va `offline-map` relizini yangilaydi. Uni Actions sahifasidan qo‘lda ham ishga tushirish mumkin.
-- Launcher ochiq turganda kuniga bir marta yangi versiyani tekshiradi va faqat **limitsiz (unmetered) Wi-Fi** da o‘zi yuklaydi. Telefon hotspot’i odatda limitli hisoblanadi, unda **Sozlamalar → Offline xaritani yangilash** tugmasi ishlatiladi. Mobil internetda yuklanmaydi.
-- Uzilgan yuklash keyingi safar o‘sha joydan davom etadi. SHA-256 va xarita tekshiruvidan o‘tmagan fayl o‘chiriladi, eski xarita qoladi.
-- Birinchi o‘rnatish ham shu yo‘l bilan bo‘ladi, ADB shart emas.
-
-### Tirbandlik
-
-Internet bor paytda Yandex xaritasi ustida tirbandlik chiziqlari ko‘rinadi. Ular [Yandex Maps JavaScript API 2.1](https://yandex.com/dev/jsapi-v2-1/doc/en/v2-1/examples/cases/traffic_provider) vidjetidan olinadi (3-versiyada tirbandlik faqat pullik tarifda): vidjet Launcher’ning o‘z plitalari ustiga bo‘sh asos qatlami bilan qo‘yiladi, Yandex logotipi va mualliflik yozuvi ko‘rinib turadi. Offline xaritada tirbandlik yo‘q.
-
-API kaliti kerak. U [Yandex developer kabinetida](https://developer.tech.yandex.ru/) “JavaScript API va HTTP Geocoder” uchun olinadi va repoga yozilmaydi, yig‘ishda beriladi:
-
-```sh
-./android/gradlew -p android :app:assembleDebug -PyandexMapsKey=<kalit>
-```
-
-Kalitda HTTP Referer cheklovi qo‘yilsa, `appassets.androidplatform.net` ruxsat etilgan bo‘lishi kerak. Kalitsiz yig‘ilgan APK’da tirbandlik sozlamasi chiqmaydi. **Sozlamalar → Bosh ekran xaritasi** da uni o‘chirish mumkin. [Bepul foydalanish shartlari](https://yandex.ru/dev/commercial/doc/en/) ma’lumotni saqlashni, Yandex belgilarini yashirishni va transportni kuzatish uchun ishlatishni taqiqlaydi hamda kunlik so‘rovlar chegarasini qo‘yadi.
-
-### Xaritani APK ichiga joylash
-
-Mashinada fayl ko‘chirish yoki Wi-Fi bilan yuklash noqulay bo‘lsa, reliz fayllarini APK ichiga qo‘shib yig‘ish mumkin:
-
-```sh
-mkdir -p tools/offline-map/.work/release && gh release download offline-map -D tools/offline-map/.work/release --clobber
-./android/gradlew -p android :app:assembleDebug -Dorg.gradle.jvmargs=-Xmx6g -PbundledMaps="$PWD/tools/offline-map/.work/release"
-```
-
-APK taxminan 850 MB bo‘ladi (xossasiz oddiy build 1 MB bo‘lib qoladi). Launcher birinchi ochilganda ichidagi xaritani `files/maps` ga ko‘chiradi, SHA-256 ni tekshiradi va faqat o‘rnatilganidan yangi bo‘lsa almashtiradi; jarayon **Sozlamalar** dagi xarita satrida foiz bilan ko‘rinadi. SQLite APK ichidagi faylni ocha olmagani uchun xarita mashinada ikki nusxada turadi (jami ≈ 1,7 GB). Keyin xaritasiz oddiy APK o‘rnatilsa, ko‘chirilgan xarita qoladi va joy bo‘shaydi.
-
-### Fleshkadan import qilish
-
-**Sozlamalar → Bosh ekran xaritasi → Xaritani fleshkadan import qilish.** Launcher ulangan USB disklarning
-yuqori papkasi hamda `maps`, `byd-maps`, `Download`, `release` papkalaridan
-`offline-light[-YYYY-MM-DD].mbtiles` va `offline-dark[-YYYY-MM-DD].mbtiles` fayllarini qidiradi, har mavzu
-uchun eng yangisini ko‘rsatadi va tasdiq so‘raydi.
-
-- Ilova faylni o‘zi o‘qiy olsa, to‘g‘ridan-to‘g‘ri ko‘chiradi; aks holda UID 2000 shell fon rejimida
-  `cp` qiladi va launcher `.part` fayl hajmidan foizni ko‘rsatadi.
-- Ko‘chirilgan fayl hajmi manbaga teng bo‘lishi va xarita bazasi sifatida ochilishi shart. Yonida
-  `map.json` bo‘lib, unda shu fayl nomi bo‘lsa, sha256 ham solishtiriladi.
-- Tekshiruvdan o‘tgach `.part` eski xarita o‘rniga qo‘yiladi; xato bo‘lsa eski xarita qoladi.
-- Tanlangan fayl o‘rnatilganidan eski bo‘lsa ham o‘rnatiladi.
-
-Har bir fayl uchun ichki xotirada o‘z hajmi + 100 MB bo‘sh joy kerak. Mashinada sinalmagan.
-
-### Qo‘lda yasash va ko‘chirish
-
-Docker kerak. Avval mashinadagi bo‘sh joyni tekshiring va Launcher’ni kamida bir marta oching:
-
-```sh
-adb shell df -h /sdcard
-cd tools/offline-map && ./build.sh uzbekistan country 11-14 both
-D=/sdcard/Android/data/uz.bydauto.launcher/files/maps
-for t in light dark; do
-  adb push .work/uzbekistan-$t.mbtiles $D/offline-$t.part &&
-  [ "$(adb shell stat -c %s $D/offline-$t.part | tr -d '\r')" = "$(wc -c < .work/uzbekistan-$t.mbtiles | tr -d ' ')" ] &&
-  adb shell mv $D/offline-$t.part $D/offline-$t.mbtiles
-done
-```
-
-Relizni Mac’dan yangilash: `./publish.sh uzbekistan` (`--dry-run` faqat fayllarni tayyorlaydi). Fayl yo‘q yoki buzuq bo‘lsa, xarita faqat Yandex bilan ishlaydi.
+Model va uni chizadigan kod `tools/car-model` da yig‘iladi ([yo‘riqnoma](../tools/car-model/README.md)). Bosh qurilma
+WebView’i Chrome 74 bo‘lgani uchun `car3d.js` ES2019 ga tushirilgan, model esa WebAssembly talab qiladigan siqishsiz
+saqlangan. Mashinadagi chizish tezligi **ADB diagnostikasi** hisobotining `[3D avtomobil]` bo‘limida o‘lchanadi.
 
 ## DiAuto’dan qaytish
 
@@ -187,7 +136,7 @@ Fizik DiLink WebView 74.0.3729.186 da 0.2.2 veb menyusini JavaScript sintaksis x
 
 **Tekshirish** bitta matnga yig‘adi: ADB va SDK ruxsatlari, barcha SDK o‘qishlari (1- va 2-bosqich),
 tizim xususiyatlari, o‘rnatilgan BYD/ovoz/xarita ilovalari, disklar, hamda launcherning o‘z holati
-(telemetriya, iqlim, diagnostika xulosasi, safarlar, jurnal, offline xarita). Joylashuv koordinatalari
+(telemetriya, iqlim, diagnostika xulosasi, safarlar, jurnal) va 3D avtomobilning chizish tezligi. Joylashuv koordinatalari
 va VIN hisobotga kirmaydi.
 
 **Faylga saqlash…** tugmasi qayerga yozishni so‘raydi:

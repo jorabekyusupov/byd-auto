@@ -10,8 +10,6 @@ const nativeJournal = nativeLauncher && typeof nativeLauncher.vehicleJournal ===
 const nativeMedia = nativeLauncher && typeof nativeLauncher.mediaSnapshot === "function";
 const nativeApps = nativeLauncher && typeof nativeLauncher.installedApps === "function";
 const nativeLocation = nativeLauncher && typeof nativeLauncher.locationSnapshot === "function";
-const nativeOfflineMap = nativeLauncher && typeof nativeLauncher.offlineMap === "function";
-const nativeMapUpdate = nativeLauncher && typeof nativeLauncher.mapUpdateStatus === "function";
 let nativeStatus = null;
 let lastStatusSnapshot = null;
 let nativeTripsState = null;
@@ -25,305 +23,14 @@ let lastMediaSnapshot = null;
 let lastAppsSnapshot = null;
 let nativeLocationState = null;
 let lastLocationSnapshot = null;
-const liveMap = {
-  lat: 41.3111,
-  lon: 69.2797,
-  zoom: 15,
-  // The point the user moved the map to; ignored while following the car.
-  viewLat: 41.3111,
-  viewLon: 69.2797,
-  bearing: 0,
-  following: true,
-  tiles: new Map(),
-  source: "yandex",
-  offline: null,
-  stalledSeconds: 0,
-  probeSeconds: 0,
-  probeSuccesses: 0,
-  probing: false,
-};
-
-const TILE_RETRY_MS = [2000, 4000, 8000, 30000];
-const LIVE_ZOOM_MIN = 11;
-const LIVE_ZOOM_MAX = 18;
-// Auto mode: leave Yandex after this long without a new tile, return after two good probes.
-const STALL_LIMIT_S = 4;
-const STALL_TILES = 3;
-const PROBE_EVERY_S = 30;
-const PROBE_TIMEOUT_MS = 8000;
-
-function liveTileUrl(z, x, y, stylePath) {
-  if (liveMap.source === "osm") {
-    // The version keeps WebView from showing cached tiles of the previous map.
-    return "tiles/" + stylePath + "/" + z + "/" + x + "/" + y + "?v=" + (liveMap.offline ? liveMap.offline.version : "");
-  }
-  return "https://core-renderer-tiles.maps.yandex.net/tiles?l=map&lang=uz_UZ&scale=1"
-    + "&x=" + x + "&y=" + y + "&z=" + z + (stylePath === "dark" ? "&theme=dark" : "");
-}
-
-function liveMapCenter() {
-  return liveMap.following
-    ? { lat: liveMap.lat, lon: liveMap.lon }
-    : { lat: liveMap.viewLat, lon: liveMap.viewLon };
-}
-
-function offlineMapCovers(point) {
-  if (!liveMap.offline) return false;
-  const [west, south, east, north] = liveMap.offline.bounds;
-  return point.lon >= west && point.lon <= east && point.lat >= south && point.lat <= north;
-}
-
-function refreshOfflineMap() {
-  let info = null;
-  if (nativeOfflineMap) {
-    try {
-      info = JSON.parse(nativeLauncher.offlineMap());
-    } catch (invalid) {
-      info = null;
-    }
-  }
-  liveMap.offline = info && info.available && Array.isArray(info.bounds) ? info : null;
-}
-
-const mapUpdateMessages = {
-  checking: "Tekshirilmoqda…",
-  updated: "Xarita yangilandi",
-  current: "Eng yangi xarita o‘rnatilgan",
-  noWifi: "Yangilash uchun Wi-Fi’ga ulaning",
-  noSpace: "Xotirada joy yetmaydi",
-  notPublished: "Yangi xarita hali chiqmagan",
-  network: "Yuklab bo‘lmadi, keyinroq davom etadi",
-  invalid: "Kelgan fayl yaroqsiz, eski xarita qoldi",
-  unpackFailed: "Ilova ichidagi xaritani ochib bo‘lmadi",
-  importFailed: "Fleshkadan ko‘chirib bo‘lmadi, eski xarita qoldi",
-};
-let mapUpdateState = "";
-
-function renderMapUpdate() {
-  const status = JSON.parse(nativeLauncher.mapUpdateStatus());
-  if (status.state !== mapUpdateState) {
-    if (status.state === "updated") {
-      refreshOfflineMap();
-      applyMapSource();
-      renderLiveMap();
-    }
-    mapUpdateState = status.state;
-  }
-  const version = liveMap.offline && /^\d{4}-\d{2}-\d{2}$/.test(liveMap.offline.version) ? liveMap.offline.version : "";
-  const installed = version ? "Xarita sanasi: " + version.split("-").reverse().join(".")
-    : liveMap.offline ? "Xarita sanasi noma’lum" : "Offline xarita o‘rnatilmagan";
-  const progress = status.state === "downloading" ? "Yuklanmoqda: " + status.percent + "%"
-    : status.state === "unpacking" ? "Ilova ichidagi xarita o‘rnatilmoqda: " + status.percent + "%"
-    : status.state === "importing" ? "Fleshkadan ko‘chirilmoqda: " + status.percent + "%"
-    : mapUpdateMessages[status.state] || "";
-  const text = installed + (progress ? " · " + progress : "");
-  const note = byId("map-update-note");
-  if (note.textContent !== text) note.textContent = text;
-  byId("map-update").disabled = status.busy === true;
-  byId("map-import").disabled = status.busy === true;
-}
-
-// Traffic comes from the Yandex Maps JavaScript API 2.1 (version 3 offers it on paid plans only).
-// Its map widget is laid over the launcher's own tiles with an empty base layer, so only the
-// traffic lines and Yandex's logo and copyright show. It needs an API key and the internet.
-const trafficKey = window.launcherConfig && typeof window.launcherConfig.yandexMapsKey === "string"
-  ? window.launcherConfig.yandexMapsKey.trim() : "";
-const traffic = { state: "idle", map: null, provider: null, retryAt: 0, width: 0, height: 0 };
-const TRAFFIC_RETRY_MS = 60000;
-
-function trafficWanted() {
-  return trafficKey !== "" && settings.traffic === "on" && liveMap.source === "yandex";
-}
-
-function loadTraffic() {
-  traffic.state = "loading";
-  const script = document.createElement("script");
-  script.src = "https://api-maps.yandex.ru/2.1/?lang=ru_RU&apikey=" + encodeURIComponent(trafficKey);
-  script.onerror = () => {
-    script.remove();
-    traffic.state = "idle";
-    traffic.retryAt = Date.now() + TRAFFIC_RETRY_MS;
-  };
-  script.onload = () => {
-    if (!window.ymaps) return script.onerror();
-    window.ymaps.ready(() => {
-      const ymaps = window.ymaps;
-      ymaps.mapType.storage.add("launcher#empty", new ymaps.MapType("Launcher", []));
-      const center = liveMapCenter();
-      traffic.map = new ymaps.Map("live-map-traffic", {
-        center: [center.lat, center.lon], zoom: Math.round(liveMap.zoom), type: "launcher#empty", controls: [],
-      }, { minZoom: LIVE_ZOOM_MIN, maxZoom: LIVE_ZOOM_MAX, avoidFractionalZoom: true });
-      traffic.map.behaviors.disable(["drag", "scrollZoom", "dblClickZoom", "multiTouch", "rightMouseButtonMagnifier"]);
-      traffic.provider = new ymaps.traffic.provider.Actual({}, { infoLayerShown: false });
-      traffic.provider.setMap(traffic.map);
-      traffic.state = "ready";
-      renderTraffic();
-    });
-  };
-  document.head.append(script);
-}
-
-function renderTraffic() {
-  const box = byId("live-map-traffic");
-  if (!box) return;
-  const wanted = trafficWanted();
-  // A hidden widget must not keep asking Yandex for traffic.
-  if (traffic.provider && wanted !== !box.hidden) traffic.provider.setMap(wanted ? traffic.map : null);
-  box.hidden = !wanted;
-  if (!wanted) return;
-  if (traffic.state === "idle" && navigator.onLine !== false && Date.now() >= traffic.retryAt) loadTraffic();
-  if (traffic.state !== "ready") return;
-  const width = mapView.clientWidth;
-  const height = mapView.clientHeight;
-  if (width !== traffic.width || height !== traffic.height) {
-    traffic.width = width;
-    traffic.height = height;
-    traffic.map.container.fitToViewport();
-  }
-  const center = liveMapCenter();
-  const z = Math.max(LIVE_ZOOM_MIN, Math.min(LIVE_ZOOM_MAX, Math.round(liveMap.zoom)));
-  traffic.map.setCenter([center.lat, center.lon], z, { checkZoomRange: false, duration: 0 });
-}
-
-function renderTrafficSetting() {
-  const online = nativeLocation && settings.mapSource !== "offline";
-  byId("traffic-setting").hidden = !(online && trafficKey);
-  const note = byId("traffic-note");
-  note.hidden = !online;
-  note.textContent = trafficKey
-    ? "Tirbandlik faqat internet bor paytda, Yandex xaritasi ustida ko‘rinadi. © Yandex · yandex.com/legal/maps_termsofuse"
-    : "Tirbandlik uchun Yandex Maps API kaliti kerak. Kalit APK yig‘ilayotganda qo‘shiladi.";
-}
-
-function setLiveMapSource(source) {
-  if (liveMap.source === source) return;
-  liveMap.source = source;
-  liveMap.stalledSeconds = 0;
-  liveMap.probeSeconds = 0;
-  liveMap.probeSuccesses = 0;
-  updateNativeMapOverlays();
-  renderLiveMap();
-}
-
-function applyMapSource() {
-  if (settings.mapSource === "offline") setLiveMapSource("osm");
-  else if (settings.mapSource === "yandex" || !liveMap.offline) setLiveMapSource("yandex");
-}
-
-function probeYandex() {
-  liveMap.probing = true;
-  const center = liveMapCenter();
-  const z = LIVE_ZOOM_MIN;
-  const world = latLonToWorldPx(center.lat, center.lon, z, "yandex");
-  const img = new Image();
-  let settled = false;
-  const finish = (reachable) => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timer);
-    liveMap.probing = false;
-    if (liveMap.source !== "osm" || settings.mapSource !== "auto") return;
-    liveMap.probeSuccesses = reachable ? liveMap.probeSuccesses + 1 : 0;
-    if (liveMap.probeSuccesses >= 2) setLiveMapSource("yandex");
-  };
-  const timer = setTimeout(() => finish(false), PROBE_TIMEOUT_MS);
-  img.addEventListener("load", () => finish(true));
-  img.addEventListener("error", () => finish(false));
-  img.src = "https://core-renderer-tiles.maps.yandex.net/tiles?l=map&lang=uz_UZ&scale=1&x="
-    + Math.floor(world.x / 256) + "&y=" + Math.floor(world.y / 256) + "&z=" + z + "&probe=" + Date.now();
-}
-
-// Counts seconds instead of comparing clocks, so time spent in another app is not a stall.
-function tickLiveMap() {
-  if (settings.mapSource !== "auto" || !liveMap.offline) return;
-  if (liveMap.source === "yandex") {
-    let missing = 0;
-    for (const img of liveMap.tiles.values()) {
-      if (!img.classList.contains("loaded")) missing++;
-    }
-    const stalled = missing >= STALL_TILES || (missing > 0 && missing === liveMap.tiles.size);
-    liveMap.stalledSeconds = stalled ? liveMap.stalledSeconds + 1 : 0;
-    if (liveMap.stalledSeconds >= STALL_LIMIT_S && offlineMapCovers(liveMapCenter())) setLiveMapSource("osm");
-    return;
-  }
-  if (!offlineMapCovers(liveMapCenter())) {
-    setLiveMapSource("yandex");
-    return;
-  }
-  liveMap.probeSeconds++;
-  if (liveMap.probeSeconds >= PROBE_EVERY_S && !liveMap.probing) {
-    liveMap.probeSeconds = 0;
-    probeYandex();
-  }
-}
-
-function liveMapProblem(failed) {
-  if (liveMap.source === "osm") {
-    if (!liveMap.offline) return "Offline xarita fayli topilmadi";
-    if (!offlineMapCovers(liveMapCenter())) return "Bu hudud offline xaritada yo‘q";
-    return failed ? "Bu hudud offline xaritada yo‘q" : "Xarita yuklanmoqda…";
-  }
-  if (!failed) return "Xarita yuklanmoqda…";
-  return "Xarita yuklanmadi — internet ulanishini tekshiring";
-}
-
-function updateLiveMapStatus() {
-  const status = byId("live-map-status");
-  if (!status) return;
-  let visibleLoaded = 0;
-  let visibleFailed = 0;
-  for (const img of liveMap.tiles.values()) {
-    if (img.classList.contains("loaded")) visibleLoaded++;
-    else if (img.dataset.failed === "1") visibleFailed++;
-  }
-  status.hidden = visibleLoaded > 0;
-  if (!status.hidden) status.textContent = liveMapProblem(visibleFailed > 0);
-}
-
-const routeStart = [[575, 819], [580, 758], [583, 698], [592, 647],
-  [607, 563], [595, 551], [586, 536], [588, 520], [597, 505], [620, 490], [649, 500]];
-
+// Places the voice assistant can hand to the navigator app.
 const destinations = {
-  city: {
-    name: "Tashkent City", query: "Tashkent City", lat: 41.3164, lon: 69.2485,
-    meta: "14 daq · 6,4 km", distance: "450 m",
-    street: "Amir Temur shoh ko‘chasi", turn: "turn_right",
-    path: [...routeStart, [710, 452], [778, 401], [850, 351], [914, 307],
-      [945, 279], [976, 231], [1001, 180], [1030, 125], [1088, 127], [1156, 133]],
-  },
-  square: {
-    name: "Amir Temur xiyoboni", query: "Amir Temur xiyoboni", lat: 41.3111, lon: 69.2797,
-    meta: "8 daq · 2,8 km", distance: "300 m",
-    street: "Mustaqillik shoh ko‘chasi", turn: "turn_left",
-    path: [...routeStart, [710, 452], [778, 401], [850, 351], [914, 307]],
-  },
-  park: {
-    name: "Ekopark", query: "Toshkent Ekopark", lat: 41.3156, lon: 69.3137,
-    meta: "10 daq · 4,1 km", distance: "350 m",
-    street: "Maxtumquli ko‘chasi", turn: "turn_right",
-    path: [...routeStart.slice(0, 6), [616, 559], [650, 542], [661, 524],
-      [835, 528], [1010, 532], [1185, 520], [1303, 492], [1375, 492]],
-  },
+  city: { name: "Tashkent City", query: "Tashkent City", lat: 41.3164, lon: 69.2485 },
+  square: { name: "Amir Temur xiyoboni", query: "Amir Temur xiyoboni", lat: 41.3111, lon: 69.2797 },
+  park: { name: "Ekopark", query: "Toshkent Ekopark", lat: 41.3156, lon: 69.3137 },
 };
 
-const mapLabels = [
-  { name: "Toshkent", x: 525, y: 353, size: 37, weight: 780 },
-  { name: "Ekopark", x: 1031, y: 92, size: 19 },
-  { name: "Alisher Navoiy ko‘chasi", x: 267, y: 586, size: 18, angle: -.12 },
-  { name: "Abdulla Qodiriy ko‘chasi", x: 366, y: 468, size: 17, angle: .13 },
-  { name: "Shota Rustaveli ko‘chasi", x: 289, y: 278, size: 17, angle: -.19 },
-  { name: "Amir Temur shoh ko‘chasi", x: 881, y: 403, size: 17, angle: -1.13 },
-  { name: "Buyuk Ipak Yo‘li", x: 1272, y: 200, size: 18 },
-  { name: "Islom Karimov ko‘chasi", x: 888, y: 832, size: 17, angle: -.08 },
-  { name: "Mirobod ko‘chasi", x: 1255, y: 635, size: 17, angle: -.43 },
-  { name: "Milliy bog‘", x: 1335, y: 419, size: 19 },
-];
-
-const tracks = [
-  { title: "Tungi shahar", duration: 236 },
-  { title: "Sokin manzil", duration: 198 },
-  { title: "Tong yo‘li", duration: 214 },
-];
+const tracks = [{ title: "Tungi shahar" }, { title: "Sokin manzil" }, { title: "Tong yo‘li" }];
 
 const mileageSamples = {
   STATISTIC_TOTAL_MILEAGE: 48260,
@@ -331,8 +38,8 @@ const mileageSamples = {
   STATISTIC_DD_MILEAGE2: 872.3,
 };
 
-const settings = { theme: "dark", mapSource: "auto", traffic: "on", lyrics: "on", weather: "on", speedLimit: "off" };
-const player = { index: 0, seconds: 84, playing: true };
+const settings = { theme: "dark", carView: "car", weather: "on", speedLimit: "off" };
+const player = { index: 0, playing: true };
 const climate = {
   ac: nativeClimate ? null : true,
   temperature: nativeClimate ? null : 22,
@@ -410,16 +117,374 @@ const climateErrors = {
 };
 const temperatureButtons = document.querySelectorAll("[data-temperature]");
 const seatButtons = document.querySelectorAll("[data-seat-mode]");
-const mapState = { destination: "city", zoom: 1, x: 0, y: 0, expanded: false };
-const mapView = byId("map-view");
-const mapPanel = mapView.closest(".map-panel");
-const mapScene = byId("map-scene");
-const atlasSize = byId("atlas").viewBox.baseVal;
-const hiddenWhenExpanded = document.querySelectorAll(".topbar, .widgets, .lower-controls");
-let mapLayoutPending = false;
-let pointer = null;
 let dialogOpener = null;
 let vehicleValues = null;
+
+// The car on the home screen. Doors, bonnet and tailgate follow the real ones in both views; the
+// diagnostic view makes the body see-through and pins the health report onto the parts it is about.
+const carPanel = (() => {
+  const panel = byId("car-panel");
+  const canvas = byId("car-canvas");
+  const pinLayer = byId("car-pins");
+  const chips = byId("car-chips");
+  const card = byId("car-card");
+  const viewButtons = [...document.querySelectorAll("[data-car-view]")];
+  const partNames = {
+    door_fl: "Old chap", door_fr: "Old o‘ng", door_rl: "Orqa chap", door_rr: "Orqa o‘ng", bonnet: "Kapot", tailgate: "Bagaj",
+  };
+  const tyreNames = { fl: "Old chap", fr: "Old o‘ng", rl: "Orqa chap", rr: "Orqa o‘ng" };
+  // Health sections that have a place on the car; the rest are listed under it.
+  const placed = { battery: "battery", motor: "motor", aux: "aux" };
+  // Short names so a pin reads without opening its report.
+  const pinNames = { battery: "Batareya", motor: "Motor", aux: "12 V" };
+  // Tyres are placed first and exactly; the larger parts give way to them.
+  const pinOrder = ["tyre_fl", "tyre_fr", "tyre_rl", "tyre_rr", "battery", "aux", "motor"];
+  const pins = new Map();
+  let car = null;
+  let health = null;
+  let tyres = null;
+  let openParts = null;
+  let openWindows = null;
+  let steering = null;
+  let lightsOn = null;
+  let braking = false;
+  let driving = false;
+  let stale = false;
+  let selected = null;
+
+  function section(id) {
+    if (!health || health.status !== "ready") return null;
+    return health.sections.find((item) => item.id === id) || null;
+  }
+
+  function pin(key, anchor, label) {
+    let item = pins.get(key);
+    if (!item) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "car-pin";
+      const dot = document.createElement("span");
+      dot.className = "car-pin-dot";
+      const name = document.createElement("span");
+      name.className = "car-pin-name";
+      name.textContent = pinNames[key] || "";
+      const text = document.createElement("span");
+      text.className = "car-pin-text";
+      button.append(dot, name, text);
+      button.addEventListener("click", () => select(key));
+      pinLayer.append(button);
+      item = { button, text, anchor };
+      pins.set(key, item);
+    }
+    item.button.setAttribute("aria-label", label);
+    return item;
+  }
+
+  function renderPins() {
+    const diag = settings.carView === "diag";
+    const live = car !== null;
+    const listed = [];
+    for (const id of Object.keys(placed)) {
+      const data = section(id);
+      const item = pin(id, placed[id], data ? data.title : id);
+      const tone = data ? data.tone : "muted";
+      item.button.dataset.tone = tone;
+      item.text.textContent = data ? data.value : "";
+      // Out of the diagnostic view a pin shows only when something needs attention.
+      item.button.hidden = !live || !data || !(diag || tone === "warn" || tone === "danger");
+    }
+    for (const position of Object.keys(tyreNames)) {
+      const wheel = tyres && tyres[position] && typeof tyres[position].bar === "number" ? tyres[position] : null;
+      const item = pin("tyre_" + position, "tyre_" + position, tyreNames[position] + " shina");
+      const tone = wheel ? tyreTone(wheel.bar, Boolean(wheel.leak)) : "muted";
+      item.button.dataset.tone = tone;
+      item.text.textContent = wheel ? formatBar(wheel.bar) : "—";
+      item.button.hidden = !live || !(diag ? true : tone === "warn" || tone === "danger");
+    }
+    if (health && health.status === "ready") {
+      for (const data of health.sections) {
+        if (data.id === "tyres" || (live && placed[data.id])) continue;
+        listed.push(data);
+      }
+    }
+    chips.textContent = "";
+    for (const data of listed) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "car-chip";
+      button.dataset.tone = data.tone;
+      button.textContent = data.title;
+      button.setAttribute("aria-pressed", String(selected === data.id));
+      button.addEventListener("click", () => select(data.id));
+      chips.append(button);
+    }
+    chips.hidden = !diag || listed.length === 0;
+    if (car) {
+      car.setTones({
+        battery: section("battery") ? section("battery").tone : "muted",
+        motor: section("motor") ? section("motor").tone : "muted",
+        aux: section("aux") ? section("aux").tone : "muted",
+      });
+    }
+  }
+
+  function renderCard() {
+    const tyre = selected && selected.startsWith("tyre_") ? selected.slice(5) : null;
+    const data = selected ? section(tyre ? "tyres" : selected) : null;
+    card.hidden = !data;
+    panel.dataset.card = data ? "open" : "closed";
+    for (const [key, item] of pins) item.button.setAttribute("aria-pressed", String(key === selected));
+    if (!data) return;
+    const wheel = tyre && tyres ? tyres[tyre] : null;
+    byId("car-card-title").textContent = tyre ? tyreNames[tyre] + " shina" : data.title;
+    const tone = wheel && typeof wheel.bar === "number" ? tyreTone(wheel.bar, Boolean(wheel.leak)) : data.tone;
+    const badge = byId("car-card-badge");
+    const unconfirmed = data.unconfirmed || [];
+    badge.dataset.tone = tone;
+    badge.textContent = tone === "muted" && unconfirmed.length && !tyre ? "Tasdiqlanmagan" : healthLabels[tone] || healthLabels.muted;
+    byId("car-card-value").textContent = wheel && typeof wheel.bar === "number" ? formatBar(wheel.bar) + "\u00a0bar" : data.value;
+    const notes = byId("car-card-notes");
+    notes.textContent = "";
+    if (wheel && wheel.leak) notes.append(healthNotes(["Sizish aniqlandi"]));
+    if (data.notes.length) notes.append(healthNotes(data.notes));
+    if (unconfirmed.length) {
+      if (data.tone !== "muted") {
+        const label = document.createElement("p");
+        label.className = "health-unconfirmed";
+        label.textContent = "Tasdiqlanmagan";
+        notes.append(label);
+      }
+      notes.append(healthNotes(unconfirmed));
+    }
+  }
+
+  function select(key) {
+    // While driving the car stays put and the report stays closed: one glance, no reading.
+    selected = key === selected || driving ? null : key;
+    if (selected && settings.carView !== "diag") setView("diag");
+    if (car) {
+      car.focus(selected && pins.has(selected) ? pins.get(selected).anchor : null);
+      // The report opens on the right, so the car moves left from under it.
+      car.setShift(selected ? 0.17 : 0);
+    }
+    renderPins();
+    renderCard();
+  }
+
+  function renderStatus() {
+    const status = byId("car-status");
+    let text = "Eshiklar holati noma’lum";
+    let tone = "muted";
+    if (openParts) {
+      const open = Object.keys(partNames).filter((part) => openParts[part] === true).map((part) => partNames[part]);
+      text = open.length ? "Ochiq: " + open.join(", ") : "Eshiklar, kapot va bagaj yopiq";
+      tone = open.length ? "warn" : "ok";
+    }
+    if (stale) text += " · ma’lumot eskirgan";
+    status.dataset.tone = stale ? "muted" : tone;
+    // Rewriting the same text would make a screen reader repeat it.
+    if (status.textContent !== text) status.textContent = text;
+    panel.dataset.stale = String(stale);
+  }
+
+  function setView(view) {
+    settings.carView = view === "diag" ? "diag" : "car";
+    try {
+      localStorage.setItem("byd-launcher:carView", settings.carView);
+    } catch (restricted) {
+      // The choice still holds until the page is closed.
+    }
+    const diag = settings.carView === "diag";
+    panel.dataset.view = settings.carView;
+    for (const button of viewButtons) button.setAttribute("aria-pressed", String(button.dataset.carView === settings.carView));
+    if (!diag) selected = null;
+    if (car) {
+      car.setMode(settings.carView);
+      if (!selected) {
+        car.focus(null);
+        car.setShift(0);
+      }
+    }
+    renderPins();
+    renderCard();
+  }
+
+  function showStill() {
+    car = null;
+    panel.dataset.state = "still";
+    byId("car-still").hidden = false;
+    renderPins();
+  }
+
+  function start() {
+    if (!window.Car3D || !window.Car3D.supported()) return showStill();
+    try {
+      car = window.Car3D.create(canvas, { theme: settings.theme });
+    } catch (failed) {
+      return showStill();
+    }
+    car.onFrame((project) => {
+      // A label hangs to the right of its dot. One that would cover an earlier label hangs to the left,
+      // and if that is taken too the whole pin moves a little up or down.
+      const taken = [];
+      for (const key of pinOrder) {
+        const item = pins.get(key);
+        if (!item) continue;
+        const point = item.button.hidden ? null : project(item.anchor);
+        const shown = point && point.visible;
+        item.button.style.visibility = shown ? "" : "hidden";
+        if (!shown) continue;
+        const width = item.button.offsetWidth;
+        const clear = (b) => b.left >= 0 && taken.every((t) => b.left >= t.left + t.width + 4 || b.left + width + 4 <= t.left || Math.abs(b.top - t.top) >= 46);
+        let place = null;
+        for (const lift of [0, 26, -26, 48, -48]) {
+          for (const flip of [false, true]) {
+            const b = { left: flip ? point.x + 22 - width : point.x - 22, top: point.y + lift, flip };
+            if (!place && clear(b)) place = b;
+          }
+        }
+        if (!place) place = { left: point.x - 22, top: point.y, flip: false };
+        taken.push({ left: place.left, top: place.top, width });
+        item.button.dataset.flip = String(place.flip);
+        item.button.style.transform = "translate(" + Math.round(place.left + 22) + "px, " + Math.round(place.top) + "px)";
+      }
+    });
+    car.ready.then(() => {
+      panel.dataset.state = "ready";
+      car.setMode(settings.carView);
+      if (openParts) car.setOpen(openParts, true);
+      if (openWindows) car.setWindows(openWindows, true);
+      if (steering !== null) car.setSteering(steering);
+      if (lightsOn !== null) car.setLights(lightsOn);
+      if (braking) car.setBrake(true);
+      renderPins();
+    }, showStill);
+    new ResizeObserver(() => car && car.resize()).observe(canvas);
+  }
+
+  for (const button of viewButtons) button.addEventListener("click", () => setView(button.dataset.carView));
+  byId("car-card-close").addEventListener("click", () => select(selected));
+
+  return {
+    start,
+    setView,
+    setTheme(theme) {
+      if (car) car.setTheme(theme);
+    },
+    /** body: the vehicle status body, or null when the car has not answered. */
+    setBody(body) {
+      let next = null;
+      if (body && body.doorParts) {
+        next = body.doorParts;
+      } else if (body && typeof body.doorsClosed === "boolean") {
+        const names = Array.isArray(body.openDoors) ? body.openDoors : [];
+        next = {};
+        for (const part of Object.keys(partNames)) next[part] = names.includes(partNames[part]);
+      }
+      openParts = next;
+      if (car && next) car.setOpen(next);
+      if (body && body.windows) {
+        openWindows = {};
+        for (const name of Object.keys(body.windows)) openWindows[name] = body.windows[name] / 100;
+        if (car) car.setWindows(openWindows);
+      }
+      renderStatus();
+    },
+    /** status: the vehicle status, for what the 3D car mirrors besides doors and windows. */
+    setMotion(status) {
+      if (!status) return;
+      if (typeof status.steeringDeg === "number") {
+        steering = status.steeringDeg;
+        if (car) car.setSteering(steering);
+      }
+      if (typeof status.lightsOn === "boolean") {
+        lightsOn = status.lightsOn;
+        if (car) car.setLights(lightsOn);
+      }
+      // Power the car reports, and the battery current: negative is energy coming back.
+      const meta = [];
+      if (typeof status.powerKw === "number") meta.push(Math.round(status.powerKw) + " kW");
+      if (typeof status.batteryA === "number") meta.push(Math.round(status.batteryA) + " A");
+      if (typeof status.motorRpm === "number") meta.push(status.motorRpm + " ayl/daq");
+      const metaText = meta.join(" · ");
+      if (byId("car-drive-meta").textContent !== metaText) byId("car-drive-meta").textContent = metaText;
+      if (typeof status.brakePct === "number") {
+        braking = status.brakePct > 3;
+        if (car) car.setBrake(braking);
+      }
+    },
+    setTyres(next) {
+      tyres = next || null;
+      renderPins();
+      if (selected && selected.startsWith("tyre_")) renderCard();
+    },
+    setHealth(next) {
+      health = next;
+      renderPins();
+      renderCard();
+    },
+    setSpeed(speedKmh) {
+      const known = typeof speedKmh === "number";
+      if (car) car.setSpeed(known ? speedKmh : 0);
+      byId("car-speed-value").textContent = known ? String(Math.round(speedKmh)) : "—";
+      // Leaves the driving layout a little below where it enters, so it does not flicker at walking pace.
+      const moving = known && speedKmh > (driving ? 1 : 3);
+      if (moving === driving) return;
+      driving = moving;
+      panel.dataset.driving = String(driving);
+      if (car) {
+        car.setInteractive(!driving);
+        // The see-through view is for a parked car; on the move the model shows the car itself.
+        car.setMode(driving ? "car" : settings.carView);
+      }
+      if (driving) {
+        selected = null;
+        if (car) {
+          car.focus(null);
+          car.setShift(0);
+        }
+        renderPins();
+        renderCard();
+      }
+    },
+    setStale(next) {
+      if (stale === Boolean(next)) return;
+      stale = Boolean(next);
+      renderStatus();
+    },
+    home() {
+      if (selected) select(selected);
+      else if (car) car.focus(null);
+    },
+    /** Lines for the ADB diagnostic report: whether this head unit draws the car, and how fast. */
+    report() {
+      const lines = ["Holat: " + panel.dataset.state + " · ko‘rinish: " + settings.carView
+        + " · eshiklar: " + (openParts ? JSON.stringify(openParts) : "noma’lum")];
+      if (!car) {
+        lines.push(window.Car3D ? "3D chizilmadi (WebGL yo‘q yoki model yuklanmadi): rasm ko‘rsatilmoqda" : "car3d.js yuklanmagan");
+        return lines.join("\n");
+      }
+      for (const view of ["car", "diag"]) {
+        car.setMode(view);
+        const m = car.measure(20);
+        if (view === "car") {
+          lines.push("WebGL" + (m.webgl2 ? "2" : "1") + " · " + (m.gpu || "GPU nomi berilmadi")
+            + " · " + m.width + "×" + m.height + " @" + m.pixelRatio);
+        }
+        lines.push((view === "car" ? "Oddiy" : "Diagnostika") + ": o‘rtacha " + m.averageMs.toFixed(1) + " ms, eng sekin "
+          + m.slowestMs.toFixed(1) + " ms (" + m.frames + " kadr) · " + m.calls + " chaqiruv · " + m.triangles + " uchburchak");
+      }
+      car.setMode(settings.carView);
+      return lines.join("\n");
+    },
+    /** Closes the open report; false when there was none, so Back can leave the launcher. */
+    closeCard() {
+      if (!selected) return false;
+      select(selected);
+      return true;
+    },
+  };
+})();
 
 function loadPreference(name, allowed) {
   try {
@@ -448,11 +513,9 @@ function updateMapApp(installed) {
   else if (installed.googleMaps) mapAppName = "Google Maps";
   else mapAppName = "Yandex Navigator";
   renderMapAppName();
-  if (nativeLocation) updateNativeMapOverlays();
 }
 
 function renderMapAppName() {
-  byId("map-provider-label").textContent = mapAppName + "’ni ochish";
   byId("apps-map-label").textContent = mapAppName;
 }
 
@@ -463,13 +526,8 @@ function applyPreferences() {
   for (const input of document.querySelectorAll(".segmented input")) {
     input.checked = settings[input.name] === input.value;
   }
-  renderTrafficSetting();
   refreshWeather();
-  if (nativeLocation) {
-    applyMapSource();
-    updateNativeMapOverlays();
-    renderLiveMap();
-  }
+  carPanel.setTheme(settings.theme);
 }
 
 function announce(message) {
@@ -636,8 +694,45 @@ function checkSpeed(speedKmh) {
   if (!banner.hidden) banner.textContent = Math.round(speedKmh) + " km/soat · chegara " + limit;
 }
 
+// When the driver's door opens in Park, says what is still open, so it is seen on the way out.
+const leaveAlert = { doorOpen: false, hideAt: 0 };
+
+function leftOpen(body) {
+  const open = [];
+  const names = { fl: "old chap", fr: "old o‘ng", rl: "orqa chap", rr: "orqa o‘ng" };
+  if (body.windows) {
+    for (const name of Object.keys(names)) if (body.windows[name] > 0) open.push(names[name] + " oyna");
+  } else if (body.windowsClosed === false) {
+    open.push("oyna");
+  }
+  if (body.sunroofOpen === true) open.push("lyuk");
+  return open;
+}
+
+function checkLeaving(status) {
+  const banner = byId("leave-alert");
+  const body = status && status.body;
+  const doorOpen = Boolean(body && body.doorParts && body.doorParts.door_fl);
+  const parked = Boolean(status && status.gear === "P" && !(status.speedKmh > 0));
+  const open = body && parked ? leftOpen(body) : [];
+  if (doorOpen && !leaveAlert.doorOpen && open.length) {
+    banner.textContent = "Ochiq qoldi: " + open.join(", ");
+    banner.hidden = false;
+    leaveAlert.hideAt = Date.now() + 20000;
+    speedBeep();
+    setTimeout(speedBeep, 600);
+  }
+  leaveAlert.doorOpen = doorOpen;
+  if (!banner.hidden && (!open.length || Date.now() > leaveAlert.hideAt)) banner.hidden = true;
+}
+
 function renderNativeVehicleStatus() {
   checkSpeed(nativeStatus ? nativeStatus.speedKmh : null);
+  checkLeaving(nativeStatus);
+  carPanel.setSpeed(nativeStatus ? nativeStatus.speedKmh : null);
+  carPanel.setBody(nativeStatus && nativeStatus.body ? nativeStatus.body : null);
+  carPanel.setMotion(nativeStatus);
+  carPanel.setTyres(nativeStatus && nativeStatus.tpms ? nativeStatus.tpms : null);
   const alertDot = byId("vehicle-alert-dot");
   const vehicleTrigger = byId("vehicle-trigger");
   const envPill = byId("env-pill");
@@ -810,6 +905,12 @@ function renderNativeVehicleStatus() {
   let windowsLabel = "—";
   if (body && typeof body.windowsClosed === "boolean") {
     windowsLabel = body.windowsClosed ? "Barchasi yopiq" : body.openWindowCount + " ta ochiq";
+    if (!body.windowsClosed && body.windows) {
+      const windowNames = { fl: "old chap", fr: "old o‘ng", rl: "orqa chap", rr: "orqa o‘ng" };
+      const open = Object.keys(windowNames).filter((name) => body.windows[name] > 0)
+        .map((name) => windowNames[name] + " " + body.windows[name] + "%");
+      if (open.length) windowsLabel = open.join(", ");
+    }
     byId("windows-status").textContent = body.windowsClosed
       ? "Oynalar: Yopiq" : "Oynalar: " + body.openWindowCount + " ta ochiq";
   } else {
@@ -923,6 +1024,8 @@ function renderVehicleSdk() {
   }
 
   // Browser sample mode: live interactive BYD SDK simulation
+  carPanel.setBody({ doorsClosed: vehicleSdk.body.doorsClosed, openDoors: vehicleSdk.body.doorsClosed ? [] : ["Old chap", "Bagaj"] });
+  carPanel.setTyres(vehicleSdk.tpms);
   const inPark = vehicleSdk.gear === "P";
   gearBtn.textContent = vehicleSdk.gear;
   gearBtn.dataset.gear = vehicleSdk.gear;
@@ -1152,163 +1255,6 @@ window.finishVehicleCommand = (result) => {
   }
 };
 
-function requestMapLayout() {
-  if (mapLayoutPending) return;
-  mapLayoutPending = true;
-  requestAnimationFrame(layoutMap);
-}
-
-// Yandex raster tiles use elliptical Mercator (EPSG:3395); OpenStreetMap uses Web Mercator (EPSG:3857).
-function mercatorShape(source) {
-  return source === "osm" ? { e: 0, maxLat: 85.0511 } : { e: 0.0818191908426, maxLat: 85.0840 };
-}
-
-function latLonToWorldPx(lat, lon, zoom, source) {
-  const n = Math.pow(2, zoom) * 256;
-  const { e, maxLat } = mercatorShape(source);
-  const rad = Math.max(-maxLat, Math.min(maxLat, lat)) * Math.PI / 180;
-  const esin = e * Math.sin(rad);
-  const merc = Math.log(Math.tan(Math.PI / 4 + rad / 2) * Math.pow((1 - esin) / (1 + esin), e / 2));
-  return { x: (lon + 180) / 360 * n, y: (1 - merc / Math.PI) / 2 * n };
-}
-
-function worldPxToLatLon(x, y, zoom, source) {
-  const n = Math.pow(2, zoom) * 256;
-  const { e, maxLat } = mercatorShape(source);
-  const t = Math.exp(-(1 - 2 * y / n) * Math.PI);
-  let rad = Math.PI / 2 - 2 * Math.atan(t);
-  for (let i = 0; e && i < 6; i++) {
-    const esin = e * Math.sin(rad);
-    rad = Math.PI / 2 - 2 * Math.atan(t * Math.pow((1 - esin) / (1 + esin), e / 2));
-  }
-  return {
-    lat: Math.max(-maxLat, Math.min(maxLat, rad * 180 / Math.PI)),
-    lon: Math.max(-180, Math.min(180, x / n * 360 - 180)),
-  };
-}
-
-function renderLiveMap() {
-  if (!nativeLocation) return;
-  const layer = byId("live-map-layer");
-  const container = byId("live-map-tiles");
-  const carEl = byId("live-map-car");
-  if (!layer || !container || !carEl) return;
-  layer.hidden = false;
-  mapView.classList.add("is-live");
-
-  const width = mapView.clientWidth;
-  const height = mapView.clientHeight;
-  if (!width || !height) return;
-
-  const z = Math.max(LIVE_ZOOM_MIN, Math.min(LIVE_ZOOM_MAX, Math.round(liveMap.zoom)));
-  const source = liveMap.source;
-  const maxTile = Math.pow(2, z);
-  const carWorld = latLonToWorldPx(liveMap.lat, liveMap.lon, z, source);
-  const center = liveMapCenter();
-  const centerWorld = latLonToWorldPx(center.lat, center.lon, z, source);
-  const topLeftX = centerWorld.x - width / 2;
-  const topLeftY = centerWorld.y - height / 2;
-
-  const minTx = Math.floor(topLeftX / 256) - 1;
-  const maxTx = Math.floor((topLeftX + width) / 256) + 1;
-  const minTy = Math.max(0, Math.floor(topLeftY / 256) - 1);
-  const maxTy = Math.min(maxTile - 1, Math.floor((topLeftY + height) / 256) + 1);
-  const stylePath = settings.theme === "light" ? "light" : "dark";
-  const visibleKeys = new Set();
-
-  for (let ty = minTy; ty <= maxTy; ty++) {
-    for (let tx = minTx; tx <= maxTx; tx++) {
-      const wrapTx = ((tx % maxTile) + maxTile) % maxTile;
-      const key = source + (source === "osm" && liveMap.offline ? liveMap.offline.version : "") + "/" + stylePath + "/" + z + "/" + tx + "/" + ty;
-      visibleKeys.add(key);
-      let img = liveMap.tiles.get(key);
-      if (!img) {
-        img = document.createElement("img");
-        img.className = "live-map-tile";
-        img.alt = "";
-        img.draggable = false;
-        img.decoding = "async";
-        const tileUrl = liveTileUrl(z, wrapTx, ty, stylePath);
-        img.addEventListener("load", function () {
-          this.dataset.failed = "";
-          this.classList.add("loaded");
-          liveMap.stalledSeconds = 0;
-          updateLiveMapStatus();
-        });
-        let attempts = 0;
-        img.addEventListener("error", function () {
-          const tile = this;
-          tile.dataset.failed = "1";
-          updateLiveMapStatus();
-          // A tile missing from the offline file will not appear by itself.
-          if (source === "osm") return;
-          // Retry while the tile is still on screen (e.g. the network came back).
-          setTimeout(() => {
-            if (tile.parentNode && !tile.classList.contains("loaded")) {
-              tile.src = tileUrl + "&retry=" + Date.now();
-            }
-          }, TILE_RETRY_MS[Math.min(attempts++, TILE_RETRY_MS.length - 1)]);
-        });
-        img.src = tileUrl;
-        container.appendChild(img);
-        liveMap.tiles.set(key, img);
-      }
-      const px = Math.round(tx * 256 - topLeftX);
-      const py = Math.round(ty * 256 - topLeftY);
-      img.style.transform = "translate(" + px + "px," + py + "px)";
-    }
-  }
-
-  for (const [key, img] of liveMap.tiles.entries()) {
-    if (!visibleKeys.has(key)) {
-      if (img.parentNode) img.parentNode.removeChild(img);
-      liveMap.tiles.delete(key);
-    }
-  }
-
-  updateLiveMapStatus();
-  renderTraffic();
-
-  const carScreenX = Math.round(carWorld.x - topLeftX);
-  const carScreenY = Math.round(carWorld.y - topLeftY);
-  carEl.style.left = carScreenX + "px";
-  carEl.style.top = carScreenY + "px";
-  carEl.style.transform = "rotate(" + Math.round(liveMap.bearing) + "deg)";
-}
-
-function updateNativeMapOverlays() {
-  if (!nativeLocation) return;
-  const loc = nativeLocationState;
-  const turnBtn = byId("map-turn-btn");
-  const destBtn = byId("map-dest-btn");
-  const credit = byId("map-credit");
-  if (credit) {
-    credit.textContent = liveMap.source === "osm" ? "Offline xarita · © OpenStreetMap" : "Jonli xarita · © Yandex";
-  }
-  if (destBtn) {
-    destBtn.removeAttribute("data-dialog");
-    destBtn.dataset.service = "map";
-    byId("destination-name").textContent = mapAppName;
-    byId("destination-meta").textContent = "To‘liq navigatsiyani ochish";
-  }
-  if (turnBtn) {
-    byId("turn-icon").textContent = "my_location";
-    if (!loc || !loc.permissionGranted) {
-      byId("turn-distance").textContent = "GPS ruxsati";
-      byId("turn-street").textContent = "Joylashuvni yoqish uchun bosing";
-    } else if (loc.hasFix) {
-      const spd = nativeStatus && typeof nativeStatus.speedKmh === "number"
-        ? nativeStatus.speedKmh
-        : (typeof loc.speedKmh === "number" ? loc.speedKmh : 0);
-      byId("turn-distance").textContent = formatVehicleNumber(spd) + "\u00a0km/soat";
-      byId("turn-street").textContent = "GPS jonli · " + loc.lat.toFixed(4) + ", " + loc.lon.toFixed(4);
-    } else {
-      byId("turn-distance").textContent = "GPS qidirilmoqda";
-      byId("turn-street").textContent = "Toshkent markazi ko‘rsatilmoqda";
-    }
-  }
-}
-
 function refreshNativeLocation() {
   if (!nativeLocation) return;
   const snapshot = nativeLauncher.locationSnapshot();
@@ -1316,180 +1262,8 @@ function refreshNativeLocation() {
   try {
     nativeLocationState = JSON.parse(snapshot);
     lastLocationSnapshot = snapshot;
-    if (nativeLocationState.hasFix && typeof nativeLocationState.lat === "number" && typeof nativeLocationState.lon === "number") {
-      liveMap.lat = nativeLocationState.lat;
-      liveMap.lon = nativeLocationState.lon;
-      if (typeof nativeLocationState.bearing === "number") {
-        liveMap.bearing = nativeLocationState.bearing;
-      }
-    }
-    updateNativeMapOverlays();
-    renderLiveMap();
   } catch (invalid) {
     // Ignore malformed snapshot
-  }
-}
-
-function layoutMap() {
-  mapLayoutPending = false;
-  const width = mapView.clientWidth;
-  const height = mapView.clientHeight;
-  if (!width || !height) return;
-
-  const scale = Math.max(width / atlasSize.width, height / atlasSize.height) * mapState.zoom;
-  const x = (width - atlasSize.width * scale) / 2 + mapState.x;
-  const y = (height - atlasSize.height * scale) / 2 + mapState.y;
-  mapScene.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
-  if (nativeLocation) renderLiveMap();
-}
-
-function renderMapLabels() {
-  const labels = byId("map-labels");
-  for (const label of mapLabels) {
-    const text = document.createElementNS(labels.namespaceURI, "text");
-    const angle = (label.angle || 0) * 180 / Math.PI;
-    text.setAttribute("transform", `translate(${label.x} ${label.y}) rotate(${angle})`);
-    text.setAttribute("font-size", label.size);
-    text.setAttribute("font-weight", label.weight || 630);
-    text.textContent = label.name;
-    labels.append(text);
-  }
-}
-
-function updateMapRoute(points) {
-  const path = "M " + points.map((point) => point.join(",")).join(" L ");
-  byId("route-outline").setAttribute("d", path);
-  byId("route-line").setAttribute("d", path);
-  const [startX, startY] = points[0];
-  byId("route-start").setAttribute("cx", startX);
-  byId("route-start").setAttribute("cy", startY);
-  const [endX, endY] = points[points.length - 1];
-  byId("route-end").setAttribute("transform", `translate(${endX} ${endY})`);
-}
-
-function formatTrackTime(seconds) {
-  const minutes = Math.floor(seconds / 60);
-  return minutes + ":" + String(seconds % 60).padStart(2, "0");
-}
-
-function updateProgress() {
-  const duration = tracks[player.index].duration;
-  const seek = byId("seek");
-  seek.max = duration;
-  seek.value = player.seconds;
-  seek.style.setProperty("--played", (100 * player.seconds / duration) + "%");
-  byId("progress-time").textContent = formatTrackTime(player.seconds);
-  byId("duration-time").textContent = formatTrackTime(duration);
-  seek.setAttribute("aria-valuetext", formatTrackTime(player.seconds) + " / " + formatTrackTime(duration));
-}
-
-// Synced lyrics from lrclib.net for whatever plays, kept on the device so a track asks only once.
-const LYRICS_KEEP = 150;
-const LYRICS_RETRY_MS = 6 * 3600000;
-const lyrics = { key: "", lines: null, loading: "", shown: "" };
-
-function lyricWords(text) {
-  return String(text || "").toLowerCase().replace(/\(.*?\)|\[.*?\]|feat\..*$/g, " ").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-}
-
-function parseLrc(text) {
-  const lines = [];
-  for (const row of String(text || "").split(/\r?\n/)) {
-    const stamps = row.match(/\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/g);
-    if (!stamps) continue;
-    const words = row.replace(/\[[^\]]*\]/g, "").replace(/<[^>]*>/g, "").trim();
-    for (const stamp of stamps) {
-      const parts = stamp.slice(1, -1).split(/[:.]/);
-      const fraction = parts[2] ? Number("0." + parts[2]) : 0;
-      lines.push([Number(parts[0]) * 60 + Number(parts[1]) + fraction, words]);
-    }
-  }
-  return lines.sort((a, b) => a[0] - b[0]);
-}
-
-/** The best synced candidate, or null: same title, a known artist must match, length within 15 s. */
-function pickLyrics(candidates, title, artist, durationSec) {
-  let best = null;
-  let bestGap = Infinity;
-  for (const candidate of Array.isArray(candidates) ? candidates : []) {
-    if (!candidate || !candidate.syncedLyrics || candidate.instrumental) continue;
-    const name = lyricWords(candidate.trackName);
-    if (!name || (name !== title && name.indexOf(title) < 0 && title.indexOf(name) < 0)) continue;
-    const by = lyricWords(candidate.artistName);
-    if (artist && by && by.indexOf(artist) < 0 && artist.indexOf(by) < 0) continue;
-    const gap = durationSec > 0 && candidate.duration > 0 ? Math.abs(candidate.duration - durationSec) : 10;
-    if (gap > 15 || gap >= bestGap) continue;
-    best = candidate;
-    bestGap = gap;
-  }
-  return best;
-}
-
-function readLyricCache() {
-  try {
-    return JSON.parse(localStorage.getItem("byd-launcher:lyrics-cache")) || {};
-  } catch (unreadable) {
-    return {};
-  }
-}
-
-function storeLyrics(key, lines) {
-  const cache = readLyricCache();
-  cache[key] = { at: Date.now(), lines };
-  const keys = Object.keys(cache).sort((a, b) => cache[a].at - cache[b].at);
-  while (keys.length > LYRICS_KEEP) delete cache[keys.shift()];
-  try {
-    localStorage.setItem("byd-launcher:lyrics-cache", JSON.stringify(cache));
-  } catch (full) {
-    // The text still shows for this track.
-  }
-}
-
-function loadLyrics(key, title, artist, durationSec) {
-  const cached = readLyricCache()[key];
-  if (cached && (cached.lines.length || Date.now() - cached.at < LYRICS_RETRY_MS)) {
-    lyrics.lines = cached.lines;
-    return;
-  }
-  lyrics.lines = null;
-  if (navigator.onLine === false || lyrics.loading === key || typeof fetch !== "function") return;
-  lyrics.loading = key;
-  const query = "track_name=" + encodeURIComponent(title) + (artist ? "&artist_name=" + encodeURIComponent(artist) : "");
-  fetch("https://lrclib.net/api/search?" + query)
-    .then((response) => (response.ok ? response.json() : []))
-    .then((found) => {
-      const match = pickLyrics(found, lyricWords(title), lyricWords(artist), durationSec);
-      const lines = match ? parseLrc(match.syncedLyrics) : [];
-      storeLyrics(key, lines);
-      if (lyrics.key === key) lyrics.lines = lines;
-    })
-    .catch(() => {
-      // No network or no answer: try again when the track comes round.
-    })
-    .then(() => {
-      if (lyrics.loading === key) lyrics.loading = "";
-    });
-}
-
-function renderLyric(title, artist, durationSec, positionSec) {
-  const line = byId("track-lyric");
-  const key = title && settings.lyrics === "on" ? lyricWords(title) + "|" + lyricWords(artist) : "";
-  if (key !== lyrics.key) {
-    lyrics.key = key;
-    lyrics.lines = null;
-    if (key && lyricWords(title)) loadLyrics(key, title, artist, durationSec);
-  }
-  let text = "";
-  if (key && lyrics.lines) {
-    for (const row of lyrics.lines) {
-      if (row[0] > positionSec + 0.4) break;
-      text = row[1];
-    }
-  }
-  if (text !== lyrics.shown) {
-    lyrics.shown = text;
-    line.textContent = text;
-    line.hidden = text === "";
   }
 }
 
@@ -1551,59 +1325,42 @@ function refreshWeather() {
     });
 }
 
-function renderNativeMedia() {
-  const m = nativeMediaState;
-  const appBtn = byId("music-app-name");
-  const titleEl = byId("track-title");
-  const artistEl = byId("track-artist");
-  const coverEl = byId("track-cover");
-  const artEl = byId("track-art");
-  const seek = byId("seek");
-  const playBtn = byId("toggle-play");
-  const progEl = byId("progress-time");
-  const durEl = byId("duration-time");
-
-  coverEl.dataset.track = "0";
-  if (m && m.active) {
-    if (appBtn) appBtn.textContent = m.appLabel || "Yandex Music";
-    titleEl.textContent = m.title || m.appLabel || "Musiqa";
-    artistEl.textContent = m.artist || (m.playing ? "Ijro etilmoqda" : "Pauzada");
-    if (m.artDataUrl && artEl) {
-      if (artEl.src !== m.artDataUrl) artEl.src = m.artDataUrl;
-      artEl.hidden = false;
-    } else if (artEl) {
-      artEl.hidden = true;
+// The home screen shows whatever plays on the head unit (the phone over DiAuto, the radio, Bluetooth);
+// with nothing playing the block is hidden.
+function renderMedia(m) {
+  // On the car the block stays in place: the buttons reach the phone as media keys
+  // even when no player has announced a track.
+  if (!(m && m.active)) {
+    if (!nativeMedia) {
+      byId("car-media").hidden = true;
+      return;
     }
-    const dur = typeof m.durationSec === "number" && m.durationSec > 0 ? m.durationSec : 0;
-    const pos = typeof m.positionSec === "number" && m.positionSec >= 0 ? m.positionSec : 0;
-    const clampedPos = dur > 0 ? Math.min(dur, pos) : 0;
-    seek.max = dur > 0 ? dur : 1;
-    seek.value = clampedPos;
-    seek.disabled = !m.canSeek || dur <= 0;
-    seek.style.setProperty("--played", dur > 0 ? (100 * clampedPos / dur) + "%" : "0%");
-    progEl.textContent = dur > 0 ? formatTrackTime(clampedPos) : "—";
-    durEl.textContent = dur > 0 ? formatTrackTime(dur) : "—";
-    seek.setAttribute("aria-valuetext", dur > 0 ? formatTrackTime(clampedPos) + " / " + formatTrackTime(dur) : "—");
-    playBtn.setAttribute("aria-label", m.playing ? "Pauza" : "Ijro etish");
-    playBtn.firstElementChild.textContent = m.playing ? "pause" : "play_arrow";
-    renderLyric(m.title || "", m.artist || "", dur, clampedPos);
-  } else {
-    renderLyric("", "", 0, 0);
-    if (appBtn) appBtn.textContent = "Yandex Music";
-    if (artEl) artEl.hidden = true;
-    const granted = Boolean(m && m.permissionGranted);
-    titleEl.textContent = "Yandex Music";
-    artistEl.textContent = granted ? "Boshlash uchun ▶ bosing" : "Ruxsat uchun: Sozlamalar";
-    seek.max = 1;
-    seek.value = 0;
-    seek.disabled = true;
-    seek.style.setProperty("--played", "0%");
-    progEl.textContent = "—";
-    durEl.textContent = "—";
-    seek.setAttribute("aria-valuetext", "—");
-    playBtn.setAttribute("aria-label", "Ijro etish");
-    playBtn.firstElementChild.textContent = "play_arrow";
+    m = {
+      active: true,
+      appLabel: "Musiqa",
+      title: "Hech narsa ijro etilmayapti",
+      artist: m && m.permissionGranted === false ? "Qo‘shiq nomi uchun Sozlamalarda ruxsat bering" : "Android Auto’da musiqa yoqing",
+      playing: false
+    };
   }
+  byId("car-media").hidden = false;
+  byId("track-source").textContent = m.appLabel || "";
+  byId("track-title").textContent = m.title || m.appLabel || "Musiqa";
+  byId("track-artist").textContent = m.artist || (m.playing ? "Ijro etilmoqda" : "Pauzada");
+  const art = byId("track-art");
+  if (m.artDataUrl) {
+    if (art.src !== m.artDataUrl) art.src = m.artDataUrl;
+    art.hidden = false;
+  } else {
+    art.hidden = true;
+  }
+  const play = byId("toggle-play");
+  play.setAttribute("aria-label", m.playing ? "Pauza" : "Ijro etish");
+  play.firstElementChild.textContent = m.playing ? "pause" : "play_arrow";
+}
+
+function renderNativeMedia() {
+  renderMedia(nativeMediaState);
 }
 
 function refreshNativeMedia() {
@@ -1624,9 +1381,6 @@ function sendMediaControl(action, seekMs) {
   const ok = nativeLauncher.mediaControl(action, seekMs || 0);
   setTimeout(() => { lastMediaSnapshot = null; refreshNativeMedia(); }, 250);
   setTimeout(() => { lastMediaSnapshot = null; refreshNativeMedia(); }, 750);
-  // Background start of a closed player takes a few seconds.
-  setTimeout(() => { lastMediaSnapshot = null; refreshNativeMedia(); }, 2500);
-  setTimeout(() => { lastMediaSnapshot = null; refreshNativeMedia(); }, 5000);
   return ok;
 }
 
@@ -1676,95 +1430,13 @@ function updateTrack() {
     renderNativeMedia();
     return;
   }
-  byId("track-title").textContent = tracks[player.index].title;
-  byId("track-cover").dataset.track = String(player.index);
-  const button = byId("toggle-play");
-  button.setAttribute("aria-label", player.playing ? "Pauza" : "Ijro etish");
-  button.firstElementChild.textContent = player.playing ? "pause" : "play_arrow";
-  updateProgress();
+  renderMedia({ active: true, appLabel: "Namuna", title: tracks[player.index].title, artist: "Namuna trek", playing: player.playing });
 }
 
 function switchTrack(step) {
   player.index = (player.index + step + tracks.length) % tracks.length;
-  player.seconds = 0;
   updateTrack();
   announce(tracks[player.index].title);
-}
-
-function updateDestination(id) {
-  const destination = destinations[id];
-  mapState.destination = id;
-  updateMapRoute(destination.path);
-  byId("destination-name").textContent = destination.name;
-  byId("destination-meta").textContent = destination.meta;
-  byId("turn-distance").textContent = destination.distance;
-  byId("turn-street").textContent = destination.street;
-  byId("turn-icon").textContent = destination.turn;
-  for (const button of document.querySelectorAll("[data-destination]")) {
-    button.setAttribute("aria-pressed", String(button.dataset.destination === id));
-  }
-  requestMapLayout();
-}
-
-function changeZoom(change) {
-  if (nativeLocation) {
-    const step = change > 0 ? 1 : change < 0 ? -1 : 0;
-    liveMap.zoom = Math.min(LIVE_ZOOM_MAX, Math.max(LIVE_ZOOM_MIN, liveMap.zoom + step));
-    byId("zoom-in").disabled = liveMap.zoom >= LIVE_ZOOM_MAX;
-    byId("zoom-out").disabled = liveMap.zoom <= LIVE_ZOOM_MIN;
-    requestMapLayout();
-    return;
-  }
-  mapState.zoom = Math.min(2.2, Math.max(0.8, Math.round((mapState.zoom + change) * 100) / 100));
-  byId("zoom-in").disabled = mapState.zoom === 2.2;
-  byId("zoom-out").disabled = mapState.zoom === 0.8;
-  requestMapLayout();
-}
-
-function recenterMap() {
-  if (nativeLocation) {
-    liveMap.following = true;
-    liveMap.zoom = 15;
-    changeZoom(0);
-    return;
-  }
-  mapState.x = 0;
-  mapState.y = 0;
-  mapState.zoom = 1;
-  changeZoom(0);
-}
-
-function setMapExpanded(expanded) {
-  mapState.expanded = expanded;
-  mapPanel.classList.toggle("expanded", expanded);
-  const button = byId("expand-map");
-  button.setAttribute("aria-expanded", String(expanded));
-  button.setAttribute("aria-label", expanded ? "Bosh ekranga qaytish" : "Xaritani kattalashtirish");
-  button.firstElementChild.textContent = expanded ? "fullscreen_exit" : "fullscreen";
-  hiddenWhenExpanded.forEach((element) => {
-    if ("inert" in element) element.inert = expanded;
-    else element.style.visibility = expanded ? "hidden" : "";
-  });
-  button.focus({ preventScroll: true });
-  requestMapLayout();
-}
-
-function shiftMap(dx, dy) {
-  if (nativeLocation) {
-    const center = liveMapCenter();
-    const world = latLonToWorldPx(center.lat, center.lon, liveMap.zoom, liveMap.source);
-    const moved = worldPxToLatLon(world.x - dx, world.y - dy, liveMap.zoom, liveMap.source);
-    liveMap.viewLat = moved.lat;
-    liveMap.viewLon = moved.lon;
-    liveMap.following = false;
-    requestMapLayout();
-    return;
-  }
-  const limitX = mapView.clientWidth * .65;
-  const limitY = mapView.clientHeight * .65;
-  mapState.x = Math.max(-limitX, Math.min(limitX, mapState.x + dx));
-  mapState.y = Math.max(-limitY, Math.min(limitY, mapState.y + dy));
-  requestMapLayout();
 }
 
 function present(dialogName, trigger) {
@@ -1777,6 +1449,11 @@ function present(dialogName, trigger) {
     lastAppsSnapshot = null;
     refreshInstalledApps();
   }
+  if (dialogName === "settings") {
+    refreshOverlaySetting();
+    refreshAutoStartSetting();
+    refreshLanguageSetting();
+  }
   next.showModal();
 }
 
@@ -1786,13 +1463,10 @@ function handleLauncherBack() {
     dialog.close();
     return true;
   }
-  if (!mapState.expanded) return false;
-  setMapExpanded(false);
-  return true;
+  return carPanel.closeCard();
 }
 
 const services = {
-  music: { name: "Yandex Music", icon: "music_note", detail: "Launcher’dagi Musiqa tugmasi BYD’da o‘rnatilgan Yandex Music ilovasini ochadi." },
   "android-auto": { name: "Android Auto", icon: "navigation", detail: "DiAuto proyeksiyasi Xiaomi 17’da USB yoki simsiz ulanish orqali ochiladi." },
   byd: { name: "BYD bosh ekrani", icon: "directions_car", detail: "Bu tugma avtomobilning zavod bosh ekraniga qaytaradi." },
 };
@@ -1817,8 +1491,7 @@ function showLauncherAppError(key, message) {
 }
 
 function openService(key, trigger) {
-  if (nativeLauncher && (key === "android-auto" || key === "byd" || key === "music" || key === "map")) {
-    const fromDestinations = Boolean(trigger && trigger.closest && trigger.closest("#destinations-dialog"));
+  if (nativeLauncher && (key === "android-auto" || key === "byd" || key === "map")) {
     const dialog = document.querySelector("dialog[open]");
     if (dialog) dialog.close();
     if (key === "android-auto") {
@@ -1829,17 +1502,8 @@ function openService(key, trigger) {
       nativeLauncher.openBydHome();
       return;
     }
-    if (key === "music" && typeof nativeLauncher.openMusic === "function") {
-      nativeLauncher.openMusic();
-      return;
-    }
     if (key === "map" && typeof nativeLauncher.openMap === "function") {
-      if (fromDestinations) {
-        const dest = destinations[mapState.destination];
-        nativeLauncher.openMap(dest.query || dest.name, dest.lat || 0, dest.lon || 0);
-      } else {
-        nativeLauncher.openMap("", 0, 0);
-      }
+      nativeLauncher.openMap("", 0, 0);
       return;
     }
   }
@@ -1953,14 +1617,12 @@ function respondToCommand(raw) {
     }
   } else if (command.includes("ekopark") || command.includes("tashkent city") || command.includes("amir temur")) {
     const destId = command.includes("ekopark") ? "park" : command.includes("amir temur") ? "square" : "city";
-    updateDestination(destId);
-    recenterMap();
     const dest = destinations[destId];
     if (nativeLauncher && typeof nativeLauncher.openMap === "function") {
       nativeLauncher.openMap(dest.query || dest.name, dest.lat || 0, dest.lon || 0);
       response = mapAppName + " orqali " + dest.name + " manziliga marshrut ochildi.";
     } else {
-      response = dest.name + " uchun namuna marshruti tanlandi.";
+      response = dest.name + " manzili navigator ilovasida ochiladi.";
     }
   } else if (command.includes("keyingi")) {
     if (nativeMedia) {
@@ -1982,7 +1644,7 @@ function respondToCommand(raw) {
     openService("map");
     return;
   } else if (command.includes("musiqa") && command.includes("och")) {
-    openService("music");
+    openService("android-auto");
     return;
   } else if (command.includes("pauza") || command.includes("toxtat")) {
     if (nativeMedia) {
@@ -2013,11 +1675,6 @@ document.addEventListener("click", (event) => {
   const button = event.target.closest("button");
   if (!button) return;
 
-  if (button.id === "map-turn-btn" && nativeLocation && nativeLocationState && !nativeLocationState.permissionGranted
-      && typeof nativeLauncher.requestLocationPermission === "function") {
-    nativeLauncher.requestLocationPermission();
-    return;
-  }
   if (button.hasAttribute("data-close")) button.closest("dialog").close();
   if (button.dataset.dialog) present(button.dataset.dialog, button);
   if (button.dataset.service) openService(button.dataset.service, button);
@@ -2026,12 +1683,6 @@ document.addEventListener("click", (event) => {
     if (dialog) dialog.close();
     nativeLauncher.launchApp(button.dataset.launchPkg);
     return;
-  }
-  if (button.dataset.destination) {
-    updateDestination(button.dataset.destination);
-    recenterMap();
-    button.closest("dialog").close();
-    announce(destinations[mapState.destination].name + " tanlandi.");
   }
 });
 
@@ -2052,7 +1703,7 @@ for (const dialog of document.querySelectorAll("dialog")) {
 
 byId("settings-dialog").addEventListener("change", (event) => {
   const { name, value } = event.target;
-  if (name === "theme" || name === "mapSource" || name === "traffic" || name === "lyrics" || name === "weather" || name === "speedLimit") {
+  if (name === "theme" || name === "weather" || name === "speedLimit") {
     savePreference(name, value);
     applyPreferences();
   }
@@ -2064,6 +1715,92 @@ if (nativeLauncher && typeof nativeLauncher.openNotificationAccessSettings === "
     notifBtn.hidden = false;
     notifBtn.addEventListener("click", () => nativeLauncher.openNotificationAccessSettings());
   }
+}
+
+// Language: the page stays in Uzbek and i18n.js shows it in the chosen one. Android is told too,
+// for the bar over Android Auto, toasts and the notification.
+function refreshLanguageSetting() {
+  if (typeof I18n === "undefined") return;
+  for (const input of document.querySelectorAll('input[name="language"]')) {
+    input.checked = input.value === I18n.language;
+  }
+}
+
+if (typeof I18n !== "undefined") {
+  byId("language-setting").addEventListener("change", (event) => {
+    if (event.target.name !== "language") return;
+    const code = I18n.set(event.target.value);
+    if (nativeLauncher && typeof nativeLauncher.setLanguage === "function") nativeLauncher.setLanguage(code);
+  });
+  if (nativeLauncher && typeof nativeLauncher.setLanguage === "function") nativeLauncher.setLanguage(I18n.language);
+  refreshLanguageSetting();
+}
+
+// Opening the launcher when the head unit starts.
+function refreshAutoStartSetting() {
+  if (!nativeLauncher || typeof nativeLauncher.autoStartState !== "function") return;
+  let state;
+  try {
+    state = JSON.parse(nativeLauncher.autoStartState());
+  } catch (invalid) {
+    return;
+  }
+  byId("autostart-setting").hidden = false;
+  for (const input of document.querySelectorAll('input[name="autostart"]')) {
+    input.checked = input.value === (state.enabled ? "on" : "off");
+  }
+  let note = "Bosh qurilma yonganda launcher o‘zi ochiladi. Buning uchun «Ilovalar ustidan ko‘rsatish» ruxsati kerak.";
+  if (state.lastAt) {
+    const at = new Date(state.lastAt);
+    note += " Oxirgi yonish: " + at.toLocaleDateString("uz") + " " + at.toLocaleTimeString("uz", { hour: "2-digit", minute: "2-digit" })
+      + " · " + state.lastResult;
+  }
+  byId("autostart-note").textContent = note;
+}
+
+if (nativeLauncher && typeof nativeLauncher.autoStartState === "function") {
+  byId("autostart-setting").addEventListener("change", (event) => {
+    if (event.target.name === "autostart") nativeLauncher.setAutoStart(event.target.value === "on");
+  });
+}
+
+// The bar the launcher draws over DiAuto: speed, charge, an open door and the way back.
+function refreshOverlaySetting() {
+  if (!nativeLauncher || typeof nativeLauncher.overlayState !== "function") return;
+  let state;
+  try {
+    state = JSON.parse(nativeLauncher.overlayState());
+  } catch (invalid) {
+    return;
+  }
+  byId("overlay-setting").hidden = false;
+  for (const input of document.querySelectorAll('input[name="overlay"]')) {
+    input.checked = input.value === (state.enabled ? "on" : "off");
+  }
+  byId("overlay-access-label").textContent = state.permission
+    ? "Ilovalar ustidan ko‘rsatish (Yoqilgan)"
+    : "Ilovalar ustidan ko‘rsatish (Ruxsat berish)";
+  byId("overlay-note").textContent = "Panel Android Auto ochilganda ekran pastida chiqadi: tezlik, zaryad, ochiq eshik va Bosh ekran tugmasi. "
+    + "Tasvirni yopmasligi uchun DiAuto sozlamalarida «Custom Insets (Margins)» → Bottom ga " + state.heightPx + " yozing va Android Auto’ni qayta ulang.";
+}
+
+// Called by the app after it gave itself a permission.
+function refreshPermissionLabels() {
+  refreshOverlaySetting();
+  lastAppsSnapshot = null;
+  refreshInstalledApps();
+}
+
+if (nativeLauncher && typeof nativeLauncher.overlayState === "function") {
+  byId("overlay-setting").addEventListener("change", (event) => {
+    if (event.target.name === "overlay") nativeLauncher.setOverlayEnabled(event.target.value === "on");
+  });
+  byId("overlay-access-btn").addEventListener("click", () => nativeLauncher.requestOverlayPermission());
+  // Coming back from the system's permission screen shows the new state.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshOverlaySetting();
+  });
+  refreshOverlaySetting();
 }
 
 if (nativeLauncher && typeof nativeLauncher.showDiagnostics === "function") {
@@ -2418,85 +2155,11 @@ byId("next-track").addEventListener("click", () => {
   }
   switchTrack(1);
 });
-byId("seek").addEventListener("input", (event) => {
-  if (nativeMedia) {
-    const sec = Number(event.target.value);
-    const maxSec = Number(event.target.max) || 1;
-    event.target.style.setProperty("--played", (100 * sec / maxSec) + "%");
-    byId("progress-time").textContent = formatTrackTime(sec);
-    return;
-  }
-  player.seconds = Number(event.target.value);
-  updateProgress();
-});
-byId("seek").addEventListener("change", (event) => {
-  if (nativeMedia) {
-    sendMediaControl("seek", Math.round(Number(event.target.value) * 1000));
-  }
-});
-
-window.setInterval(() => {
-  if (nativeMedia || !player.playing || document.hidden) return;
-  if (player.seconds < tracks[player.index].duration) {
-    player.seconds += 1;
-    updateProgress();
-  } else {
-    switchTrack(1);
-  }
-}, 1000);
-
-byId("zoom-in").addEventListener("click", () => changeZoom(0.2));
-byId("zoom-out").addEventListener("click", () => changeZoom(-0.2));
-byId("center-map").addEventListener("click", () => {
-  recenterMap();
-  announce("Xarita markazga qaytdi.");
-});
-byId("expand-map").addEventListener("click", () => setMapExpanded(!mapState.expanded));
 byId("home-button").addEventListener("click", () => {
-  recenterMap();
+  carPanel.home();
   window.scrollTo(0, 0);
 });
 
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && mapState.expanded && !document.querySelector("dialog[open]")) {
-    setMapExpanded(false);
-  }
-});
-
-mapView.addEventListener("keydown", (event) => {
-  const moves = { ArrowLeft: [32, 0], ArrowRight: [-32, 0], ArrowUp: [0, 32], ArrowDown: [0, -32] };
-  const direction = moves[event.key];
-  if (!direction) return;
-  event.preventDefault();
-  shiftMap(...direction);
-});
-
-mapView.addEventListener("pointerdown", (event) => {
-  if (pointer || event.button !== 0) return;
-  pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, dragging: false };
-  mapView.setPointerCapture(event.pointerId);
-});
-
-mapView.addEventListener("pointermove", (event) => {
-  if (!pointer || pointer.id !== event.pointerId) return;
-  const dx = event.clientX - pointer.x;
-  const dy = event.clientY - pointer.y;
-  if (!pointer.dragging && Math.hypot(dx, dy) < 7) return;
-  pointer.dragging = true;
-  shiftMap(dx, dy);
-  pointer.x = event.clientX;
-  pointer.y = event.clientY;
-});
-
-mapView.addEventListener("pointerup", (event) => {
-  if (!pointer || pointer.id !== event.pointerId || pointer.dragging) return;
-  const rect = mapView.getBoundingClientRect();
-  shiftMap(rect.left + rect.width / 2 - event.clientX, rect.top + rect.height / 2 - event.clientY);
-});
-
-mapView.addEventListener("lostpointercapture", () => { pointer = null; });
-
-new ResizeObserver(requestMapLayout).observe(mapView);
 const clockFormatter = new Intl.DateTimeFormat("uz-UZ", {
   hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Asia/Tashkent",
 });
@@ -2588,6 +2251,8 @@ if (nativeLauncher && typeof nativeLauncher.vehicleTelemetry === "function") {
     const stale = readings.some((reading) => reading.stale);
     const status = byId("telemetry-status");
     status.dataset.state = live ? "ready" : stale ? "stale" : "unavailable";
+    // With every value outdated the doors may have moved since: the car on the home screen says so.
+    carPanel.setStale(stale && !live);
     const sdkLabel = { loading: "O‘qilmoqda", denied: "Ruxsat yo‘q", no_data: "Ma’lumot yo‘q" }[packet.byd] || "Ulanmagan";
     status.textContent = live ? (stale ? "Qisman eski" : "Jonli") : stale ? "Eskirgan" : sdkLabel;
     byId("battery-oem-cap-row").hidden = !vehicleValues.oemCapacityKwh;
@@ -2634,34 +2299,12 @@ if (nativeLauncher && typeof nativeLauncher.vehicleTelemetry === "function") {
   }
 }
 settings.theme = loadPreference("theme", ["dark", "light"]);
-settings.mapSource = loadPreference("mapSource", ["auto", "offline", "yandex"]);
-settings.traffic = loadPreference("traffic", ["on", "off"]);
-settings.lyrics = loadPreference("lyrics", ["on", "off"]);
+settings.carView = loadPreference("carView", ["car", "diag"]);
 settings.weather = loadPreference("weather", ["on", "off"]);
 settings.speedLimit = loadPreference("speedLimit", ["off", "70", "100", "120"]);
-if (nativeOfflineMap) {
-  byId("map-source-setting").hidden = false;
-  refreshOfflineMap();
-}
-if (nativeMapUpdate) {
-  byId("map-update").hidden = false;
-  byId("map-update-note").hidden = false;
-  if (typeof nativeLauncher.importMap === "function") {
-    byId("map-import").hidden = false;
-    byId("map-import").addEventListener("click", () => nativeLauncher.importMap());
-  }
-  byId("map-update").addEventListener("click", () => {
-    nativeLauncher.updateMap();
-    runGuarded("map update", renderMapUpdate);
-  });
-  runGuarded("map update", renderMapUpdate);
-  setInterval(() => {
-    if (!document.hidden) runGuarded("map update", renderMapUpdate);
-  }, 1000);
-}
+carPanel.start();
+carPanel.setView(settings.carView);
 applyPreferences();
-renderMapLabels();
-updateDestination("city");
 updateTrack();
 if (nativeClimate) {
   refreshClimate();
@@ -2721,16 +2364,16 @@ const healthDisclaimer = "Xulosa faqat shu yerdagi qiymatlarga asoslangan. ABS, 
 const healthSample = {
   status: "ready", tone: "warn", summary: "1 ta bo‘limga e’tibor bering", historyDays: 14,
   sections: [
-    { title: "Yuqori kuchlanishli batareya", tone: "ok", value: "91% SOH", notes: ["Hisoblangan sig‘im: ≈ 68,0 kWh", "Oxirgi 50 km sarfi: 16,4 kWh/100 km", "Yacheykalar: 3,224–3,237 V, farqi 13 mV", "Batareya harorati: 22…24 °C"],
+    { id: "battery", title: "Yuqori kuchlanishli batareya", tone: "ok", value: "91% SOH", notes: ["Hisoblangan sig‘im: ≈ 68,0 kWh", "Oxirgi 50 km sarfi: 16,4 kWh/100 km", "Yacheykalar: 3,224–3,237 V, farqi 13 mV", "Batareya harorati: 22…24 °C"],
       unconfirmed: ["Umumiy kuchlanish: 534 V", "Izolyatsiya: 7 094 kΩ"] },
-    { title: "12 V akkumulyator", tone: "ok", value: "13,7 V", notes: ["14 kunda: 13,7 → 13,7 V"] },
-    { title: "Shinalar", tone: "warn", value: "2,08–2,22 bar", notes: ["Orqa chap: 14 kunda boshqalardan 0,13 bar ko‘p yo‘qotdi."] },
-    { title: "Texnik xizmat", tone: "muted", value: "O‘rnatilmagan", notes: ["Avtomobil xizmat oralig‘ini bermayapti. Muddatni servis daftarchasidan kuzating."] },
-    { title: "Kuzov", tone: "ok", value: "Eshiklar yopiq", notes: ["Oynalar yopiq", "Lyuk yopiq"] },
-    { title: "Motor", tone: "muted", value: "41 °C", notes: [], unconfirmed: ["Old motor: 41 °C", "Old invertor: 38 °C"] },
-    { title: "Nosozliklar", tone: "ok", value: "BYD hisobida: 0 ta", notes: ["Tormoz suyuqligi: me’yorda", "Zaryadlovchi: nosozlik yo‘q"],
+    { id: "aux", title: "12 V akkumulyator", tone: "ok", value: "13,7 V", notes: ["14 kunda: 13,7 → 13,7 V"] },
+    { id: "tyres", title: "Shinalar", tone: "warn", value: "2,08–2,22 bar", notes: ["Orqa chap: 14 kunda boshqalardan 0,13 bar ko‘p yo‘qotdi."] },
+    { id: "service", title: "Texnik xizmat", tone: "muted", value: "O‘rnatilmagan", notes: ["Avtomobil xizmat oralig‘ini bermayapti. Muddatni servis daftarchasidan kuzating."] },
+    { id: "body", title: "Kuzov", tone: "ok", value: "Eshiklar yopiq", notes: ["Oynalar yopiq", "Lyuk yopiq"] },
+    { id: "motor", title: "Motor", tone: "muted", value: "41 °C", notes: [], unconfirmed: ["Old motor: 41 °C", "Old invertor: 38 °C"] },
+    { id: "faults", title: "Nosozliklar", tone: "ok", value: "BYD hisobida: 0 ta", notes: ["Tormoz suyuqligi: me’yorda", "Zaryadlovchi: nosozlik yo‘q"],
       unconfirmed: ["Faol muammolar soni: 0", "Nosozlik ro‘yxati bo‘sh", "ABS signali: 0", "Airbag (SRS) signali: 0"] },
-    { title: "Launcher aloqasi", tone: "ok", value: "Ishlayapti", notes: ["ADB xizmati ulangan"] },
+    { id: "access", title: "Launcher aloqasi", tone: "ok", value: "Ishlayapti", notes: ["ADB xizmati ulangan"] },
   ],
 };
 
@@ -2748,6 +2391,7 @@ function healthNotes(lines) {
 function renderHealth(health) {
   const ready = health.status === "ready";
   healthTone = ready ? health.tone : "muted";
+  carPanel.setHealth(health);
   const summary = byId("health-summary");
   summary.dataset.tone = healthTone;
   // Rewriting the same text would make a screen reader repeat it.
@@ -3050,22 +2694,15 @@ if (nativeApps) {
 }
 
 if (nativeLocation) {
-  updateNativeMapOverlays();
   refreshNativeLocation();
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
       lastLocationSnapshot = null;
-      liveMap.stalledSeconds = 0;
-      // The map file may have been copied while another app was open.
-      refreshOfflineMap();
-      applyMapSource();
       refreshNativeLocation();
     }
   });
-  setInterval(() => {
-    if (!document.hidden) runGuarded("live map", tickLiveMap);
-  }, 1000);
+  // Only the weather forecast uses the position now, so it is read rarely.
   setInterval(() => {
     if (!document.hidden) refreshNativeLocation();
-  }, 1500);
+  }, 60000);
 }

@@ -46,8 +46,6 @@ public final class MainActivity extends Activity {
     private MediaBridge media;
     private AppCatalog appCatalog;
     private LocationBridge location;
-    private OfflineTiles offlineTiles;
-    private MapUpdater mapUpdater;
     private final ExecutorService diagnostics = Executors.newSingleThreadExecutor();
     private AlertDialog diagnosticsDialog;
     private boolean diagnosticsRunning;
@@ -63,18 +61,21 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         notifications = getSystemService(NotificationManager.class);
-        telemetry = new VehicleTelemetry(getApplicationContext());
+        telemetry = VehicleTelemetry.shared(getApplicationContext());
+        try {
+            WakeService.sync(getApplicationContext());
+        } catch (RuntimeException refused) {
+            Log.w("AutoStart", "wake service refused", refused);
+        }
         media = new MediaBridge(getApplicationContext());
         appCatalog = new AppCatalog(getApplicationContext());
         location = new LocationBridge(getApplicationContext());
-        offlineTiles = new OfflineTiles(getApplicationContext());
-        mapUpdater = new MapUpdater(getApplicationContext(), offlineTiles);
         if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true);
         }
         page = new WebView(this);
         page.setBackgroundColor(0xff10131c);
-        page.setWebViewClient(new LauncherAssets(getAssets(), offlineTiles));
+        page.setWebViewClient(new LauncherAssets(getAssets()));
         WebSettings settings = page.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -94,6 +95,7 @@ public final class MainActivity extends Activity {
         notifications.cancel(RETURN_NOTIFICATION);
         page.onResume();
         telemetry.resume();
+        DriveOverlayService.stop(this);
         location.resume();
     }
 
@@ -107,8 +109,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        telemetry.close();
-        media.close();
+        telemetry.pause();
         if (diagnosticsDialog != null) diagnosticsDialog.dismiss();
         if (micDialog != null) micDialog.dismiss();
         if (keyDialog != null) keyDialog.dismiss();
@@ -116,8 +117,6 @@ public final class MainActivity extends Activity {
         page.removeJavascriptInterface("BydLauncher");
         if (page.getParent() instanceof ViewGroup parent) parent.removeView(page);
         page.destroy();
-        mapUpdater.close();
-        offlineTiles.close();
         super.onDestroy();
     }
 
@@ -159,10 +158,11 @@ public final class MainActivity extends Activity {
             return;
         }
         try {
-            showReturnNotification();
+            // Started first, so the readings carry on when this screen goes to the background.
+            DriveOverlayService.start(this);
             startActivity(launch);
-        } catch (ActivityNotFoundException | SecurityException error) {
-            notifications.cancel(RETURN_NOTIFICATION);
+        } catch (ActivityNotFoundException | SecurityException | IllegalStateException error) {
+            DriveOverlayService.stop(this);
             showAppError("android-auto", R.string.diauto_failed);
         }
     }
@@ -222,29 +222,6 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void openMusic() {
-        openMusicAndMaybePlay(false);
-    }
-
-    private void openMusicAndMaybePlay(boolean autoPlay) {
-        String pkg = appCatalog.resolveMusicPackage(media.activePackageName());
-        Intent launch = appCatalog.buildAppLaunchIntent(pkg);
-        if (launch == null) {
-            showAppError("music", R.string.music_unavailable);
-            return;
-        }
-        try {
-            showReturnNotification();
-            startActivity(launch);
-            if (autoPlay && page != null) {
-                page.postDelayed(() -> media.dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY, pkg), 1_400L);
-            }
-        } catch (ActivityNotFoundException | SecurityException error) {
-            notifications.cancel(RETURN_NOTIFICATION);
-            showAppError("music", R.string.music_failed);
-        }
-    }
-
     private void openMap(String query, double lat, double lon) {
         Intent launch = appCatalog.buildMapLaunchIntent(query, lat, lon);
         if (launch == null) {
@@ -263,7 +240,7 @@ public final class MainActivity extends Activity {
     private void launchApp(String packageName) {
         Intent launch = appCatalog.buildAppLaunchIntent(packageName);
         if (launch == null) {
-            Toast.makeText(this, R.string.app_launch_failed, Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, Texts.of(this, R.string.app_launch_failed), Toast.LENGTH_SHORT).show();
             return;
         }
         try {
@@ -271,8 +248,38 @@ public final class MainActivity extends Activity {
             startActivity(launch);
         } catch (ActivityNotFoundException | SecurityException error) {
             notifications.cancel(RETURN_NOTIFICATION);
-            Toast.makeText(this, R.string.app_launch_failed, Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, Texts.of(this, R.string.app_launch_failed), Toast.LENGTH_SHORT).show();
         }
+    }
+
+    /**
+     * The launcher's own ADB shell can give these two permissions, which spares the driver a
+     * system screen DiLink may not even have. Where the shell is refused, {@code fallback}
+     * opens that screen instead.
+     */
+    private void grantOverAdb(String command, java.util.function.BooleanSupplier granted, Runnable fallback) {
+        if (granted.getAsBoolean()) {
+            Toast.makeText(this, Texts.of(this, R.string.permission_already), Toast.LENGTH_SHORT).show();
+            return;
+        }
+        diagnostics.execute(() -> {
+            LoopbackAdb.exec(command);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (granted.getAsBoolean()) {
+                    Toast.makeText(this, Texts.of(this, R.string.permission_granted), Toast.LENGTH_SHORT).show();
+                    page.evaluateJavascript("typeof refreshPermissionLabels === 'function' && refreshPermissionLabels()", null);
+                } else {
+                    fallback.run();
+                }
+            });
+        });
+    }
+
+    private void requestNotificationAccess() {
+        grantOverAdb("cmd notification allow_listener " + getPackageName() + "/"
+                        + LauncherNotificationListener.class.getName(),
+                () -> LauncherNotificationListener.isEnabled(this), this::openNotificationAccessSettings);
     }
 
     private void openNotificationAccessSettings() {
@@ -287,6 +294,24 @@ public final class MainActivity extends Activity {
             } catch (ActivityNotFoundException | SecurityException ignored) {
                 notifications.cancel(RETURN_NOTIFICATION);
             }
+        }
+    }
+
+    private void requestOverlayPermission() {
+        grantOverAdb("appops set " + getPackageName() + " SYSTEM_ALERT_WINDOW allow",
+                () -> Settings.canDrawOverlays(this), this::openOverlaySettings);
+    }
+
+    private void openOverlaySettings() {
+        Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                android.net.Uri.parse("package:" + getPackageName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            showReturnNotification();
+            startActivity(intent);
+        } catch (ActivityNotFoundException | SecurityException missing) {
+            // DiLink may have no such screen; the settings sheet keeps saying the permission is absent.
+            notifications.cancel(RETURN_NOTIFICATION);
+            Toast.makeText(this, Texts.of(this, R.string.overlay_no_screen), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -334,8 +359,9 @@ public final class MainActivity extends Activity {
                                 getApplicationContext(), access, probe.telemetry(),
                                 probe.climateChecks(), probe.sdkProbe())
                                 + "\n\n" + launcherState();
-                        diagnostics.execute(() -> {
-                            String report = probed + "\n\n[Xarita fayllari]\n" + mapUpdater.filesReport();
+                        // The page times its own 3D car: only this head unit's GPU can say how fast it draws.
+                        runOnUiThread(() -> page.evaluateJavascript("carPanel.report()", car -> diagnostics.execute(() -> {
+                            String report = probed + "\n\n[3D avtomobil]\n" + javascriptText(car);
                             File saved = BydSdkProbe.export(getApplicationContext(), report);
                             String finalText = saved != null
                                     ? report + "\n\n" + getString(R.string.adb_saved_file, saved.getAbsolutePath())
@@ -348,11 +374,21 @@ public final class MainActivity extends Activity {
                                 button.setEnabled(true);
                                 copyButton.setEnabled(true);
                             });
-                        });
+                        })));
                     });
                 });
             });
         });
+    }
+
+    /** A string as evaluateJavascript hands it back: a JSON literal, or "null" when the script failed. */
+    private static String javascriptText(String literal) {
+        try {
+            Object value = new org.json.JSONTokener(literal == null ? "null" : literal).nextValue();
+            return value instanceof String text ? text : "Sahifa javob bermadi";
+        } catch (org.json.JSONException invalid) {
+            return "Sahifa javob bermadi";
+        }
     }
 
     /** What the launcher itself holds, so one file answers "what did it see" without a second visit. */
@@ -380,35 +416,12 @@ public final class MainActivity extends Activity {
                         {"Telemetriya", telemetry.snapshot()}, {"Holat", telemetry.statusSnapshot()},
                         {"Iqlim", telemetry.climateSnapshot()}, {"Diagnostika xulosasi", telemetry.healthSnapshot()},
                         {"Safarlar", telemetry.tripsSnapshot()}, {"Jurnal", telemetry.journalSnapshot()},
-                        {"Offline xarita", offlineTiles.infoJson()}, {"Xarita yangilanishi", mapUpdater.statusJson()},
+                        {"DiAuto ustidagi panel", DriveOverlayService.stateJson(this)},
+                        {"Media sessiyalar", media.sessionsReport()},
+                        {"Avtomatik ishga tushish", AutoStart.stateJson(this)},
+                        {"Til", Texts.language(this)},
+                        {"O‘qish vaqtlari", telemetry.pollTimings()},
                 });
-    }
-
-    /** Looks for map files on the USB disks and asks before the installed map is replaced. */
-    private void askMapImport() {
-        if (isFinishing() || isDestroyed()) return;
-        Toast.makeText(this, R.string.map_import_searching, Toast.LENGTH_SHORT).show();
-        diagnostics.execute(() -> {
-            java.util.List<MapImport.Found> found = mapUpdater.findOnDisks();
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle(R.string.map_import_title);
-                if (found.isEmpty()) {
-                    dialog.setMessage(R.string.map_import_none).setPositiveButton(android.R.string.ok, null).show();
-                    return;
-                }
-                StringBuilder list = new StringBuilder();
-                for (MapImport.Found map : found) {
-                    list.append(getString(map.dark() ? R.string.map_import_dark : R.string.map_import_light,
-                            map.version() != null ? map.version() : getString(R.string.map_import_undated),
-                            map.size() / 1_000_000, map.file().getPath())).append("\n\n");
-                }
-                dialog.setMessage(list + getString(R.string.map_import_confirm))
-                        .setNegativeButton(R.string.adb_close, null)
-                        .setPositiveButton(R.string.map_import_start, (ignored, which) -> mapUpdater.importFromDisk(found))
-                        .show();
-            });
-        });
     }
 
     private void askWhereToSave(String text) {
@@ -430,7 +443,7 @@ public final class MainActivity extends Activity {
                 ClipboardManager clipboard = getSystemService(ClipboardManager.class);
                 if (clipboard != null) {
                     clipboard.setPrimaryClip(ClipData.newPlainText("BYD Launcher", text));
-                    Toast.makeText(this, R.string.adb_copied, Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, Texts.of(this, R.string.adb_copied), Toast.LENGTH_SHORT).show();
                 }
             }
             case PICKER -> {
@@ -443,7 +456,7 @@ public final class MainActivity extends Activity {
                 }
             }
             case DOWNLOADS, DISK -> {
-                Toast.makeText(this, R.string.report_saving, Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, Texts.of(this, R.string.report_saving), Toast.LENGTH_SHORT).show();
                 diagnostics.execute(() -> {
                     ReportSaver.Saved saved = target.kind() == ReportSaver.Kind.DISK
                             ? ReportSaver.toDisk(target, name, text)
@@ -566,7 +579,7 @@ public final class MainActivity extends Activity {
                     micBusy = false;
                     if (!dialog.isShowing()) return;
                     dialog.setTitle(R.string.mic_title);
-                    if (!played) Toast.makeText(this, R.string.mic_play_failed, Toast.LENGTH_SHORT).show();
+                    if (!played) Toast.makeText(this, Texts.of(this, R.string.mic_play_failed), Toast.LENGTH_SHORT).show();
                     start.setEnabled(true);
                     play.setEnabled(true);
                 });
@@ -723,47 +736,50 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String autoStartState() {
+            return AutoStart.stateJson(getApplicationContext());
+        }
+
+        @JavascriptInterface
+        public void setAutoStart(boolean enabled) {
+            AutoStart.setEnabled(getApplicationContext(), enabled);
+            try {
+                WakeService.sync(getApplicationContext());
+            } catch (RuntimeException refused) {
+                Log.w("AutoStart", "wake service refused", refused);
+            }
+        }
+
+        @JavascriptInterface
+        public void setLanguage(String code) {
+            Texts.setLanguage(getApplicationContext(), code);
+        }
+
+        @JavascriptInterface
+        public String overlayState() {
+            return DriveOverlayService.stateJson(getApplicationContext());
+        }
+
+        @JavascriptInterface
+        public void setOverlayEnabled(boolean enabled) {
+            DriveOverlayService.setEnabled(getApplicationContext(), enabled);
+        }
+
+        @JavascriptInterface
+        public void requestOverlayPermission() {
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) MainActivity.this.requestOverlayPermission();
+            });
+        }
+
+        @JavascriptInterface
         public String mediaSnapshot() {
             return media.snapshot();
         }
 
         @JavascriptInterface
         public boolean mediaControl(String action, long seekMs) {
-            if (("toggle".equals(action) || "play".equals(action))
-                    && !media.hasActiveController()
-                    && appCatalog.isInstalled(AppCatalog.YANDEX_MUSIC)) {
-                // Start Yandex Music in the background; the Launcher never leaves the screen.
-                // If playback cannot be confirmed, say so instead of opening the player.
-                media.playInBackground(AppCatalog.YANDEX_MUSIC, playing -> {
-                    if (!playing && !isFinishing() && !isDestroyed()) {
-                        showAppError("music", LauncherNotificationListener.isEnabled(MainActivity.this)
-                                ? R.string.music_background_failed
-                                : R.string.music_background_unverified);
-                    }
-                });
-                return true;
-            }
             return media.control(action, seekMs);
-        }
-
-        @JavascriptInterface
-        public String offlineMap() {
-            return offlineTiles.infoJson();
-        }
-
-        @JavascriptInterface
-        public String mapUpdateStatus() {
-            return mapUpdater.statusJson();
-        }
-
-        @JavascriptInterface
-        public void updateMap() {
-            mapUpdater.updateNow();
-        }
-
-        @JavascriptInterface
-        public void importMap() {
-            runOnUiThread(MainActivity.this::askMapImport);
         }
 
         @JavascriptInterface
@@ -781,13 +797,6 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public String installedApps() {
             return appCatalog.snapshotJson();
-        }
-
-        @JavascriptInterface
-        public void openMusic() {
-            runOnUiThread(() -> {
-                if (!isFinishing() && !isDestroyed()) MainActivity.this.openMusic();
-            });
         }
 
         @JavascriptInterface
@@ -810,7 +819,7 @@ public final class MainActivity extends Activity {
         public void openNotificationAccessSettings() {
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) {
-                    MainActivity.this.openNotificationAccessSettings();
+                    MainActivity.this.requestNotificationAccess();
                 }
             });
         }

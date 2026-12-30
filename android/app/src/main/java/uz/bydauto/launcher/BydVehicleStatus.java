@@ -28,6 +28,12 @@ final class BydVehicleStatus {
     private static final String[] DOOR_NAMES = {
             "Old chap", "Old o‘ng", "Orqa chap", "Orqa o‘ng", "Kapot", "Bagaj"
     };
+    /** Where the MOTION part keeps the door states until merge() moves them into "body". */
+    private static final String DOORS = "doors";
+    /** The same six, as the launcher's 3D car names the parts it can open. */
+    private static final String[] DOOR_PARTS = {
+            "door_fl", "door_fr", "door_rl", "door_rr", "bonnet", "tailgate"
+    };
 
     private final BydSdk sdk;
 
@@ -77,6 +83,19 @@ final class BydVehicleStatus {
                     live |= !key.equals("chargeLimitSupported");
                 }
             }
+            JSONObject doors = (JSONObject) root.remove(DOORS);
+            if (doors != null) {
+                // A new object: the parts keep theirs, so doors that stop answering do not linger in "body".
+                JSONObject body = new JSONObject();
+                for (JSONObject source : new JSONObject[]{root.optJSONObject("body"), doors}) {
+                    if (source == null) continue;
+                    for (Iterator<String> keys = source.keys(); keys.hasNext(); ) {
+                        String key = keys.next();
+                        body.put(key, source.get(key));
+                    }
+                }
+                root.put("body", body);
+            }
             root.put("status", live ? "ready" : parts.size() < Part.values().length ? "loading" : "unavailable");
             return root.toString();
         } catch (JSONException impossible) {
@@ -95,6 +114,89 @@ final class BydVehicleStatus {
         Double speedKmh = readDouble(speedDev.call("getCurrentSpeed"), 0.0, 260.0);
         if (speedKmh != null) {
             root.put("speedKmh", round1(speedKmh));
+        }
+        // Read with the speed so the 3D car turns its wheels and lights its lamps as the real one does.
+        BydSdk.Device bodywork = sdk.device(BydSdkProbe.BODYWORK, BydSdkProbe.BODYWORK_GET);
+        Double steering = readDouble(bodywork.call("getSteeringWheelValue", int.class, 1), -900.0, 900.0);
+        if (steering != null) root.put("steeringDeg", round1(steering));
+        // 28–41 with the owner's foot on the pedal; the released reading has not been seen yet.
+        Integer brake = readInt(speedDev.call("getBrakeDeepness"), 0, 100);
+        if (brake != null) root.put("brakePct", brake);
+        Integer accelerator = readInt(speedDev.call("getAccelerateDeepness"), 0, 100);
+        if (accelerator != null) root.put("acceleratorPct", accelerator);
+        readDrive(root);
+        BydSdk.Device light = sdk.device(BydSdkProbe.LIGHT, BydSdkProbe.LIGHT_GET);
+        Integer first = readInt(light.call("getLightStatus", int.class, 1), 0, 1);
+        Integer second = readInt(light.call("getLightStatus", int.class, 2), 0, 1);
+        if (first != null || second != null) {
+            root.put("lightsOn", (first != null && first == 1) || (second != null && second == 1));
+        }
+        readDoors(root);
+    }
+
+    private static final java.util.regex.Pattern MOTOR_SPEED =
+            java.util.regex.Pattern.compile("^ENGINE_FRONT_MOTOR_SPEED$");
+    private static final java.util.regex.Pattern BATTERY_CURRENT =
+            java.util.regex.Pattern.compile("^STATISTIC_INSTANTANEOUS_CURRENT$");
+    /** Found once by name in this car's SDK; 0 when it has no such name. */
+    private static Integer motorSpeedId;
+    private static Integer batteryCurrentId;
+
+    /**
+     * Motor speed, power and battery current, checked on the car while driving (2026-12-28):
+     * 3136 and 3628 rpm at 43.6 and 48.7 km/h fit the gear ratio, and the current read as
+     * (raw − 5000) / 10 A times the pack voltage matched the power the car reports (112.6 A × 504 V
+     * against 52 kW at the motor). A negative current is charging or braking energy coming back.
+     */
+    private void readDrive(JSONObject root) throws JSONException {
+        if (motorSpeedId == null) motorSpeedId = featureId(MOTOR_SPEED, "$Engine");
+        if (batteryCurrentId == null) batteryCurrentId = featureId(BATTERY_CURRENT, "$Statistic");
+        BydSdk.Device engine = BydSdkProbe.extra(sdk, "engine", "Engine");
+        Double power = readDouble(engine.call("getEnginePower"), -150.0, 400.0);
+        if (power != null) root.put("powerKw", round1(power));
+        if (motorSpeedId != 0) {
+            Integer rpm = readInt(engine.call("get", new Class<?>[]{int.class, int.class}, 1012, motorSpeedId),
+                    -20_000, 20_000);
+            if (rpm != null) root.put("motorRpm", Math.abs(rpm));
+        }
+        if (batteryCurrentId != 0) {
+            BydSdk.Device statistic = sdk.device(BydTelemetry.STATISTIC, BydTelemetry.STATISTIC_GET);
+            Integer raw = readInt(statistic.call("get", new Class<?>[]{int.class, int.class},
+                    BydSdkProbe.STATISTIC_DEVICE_TYPE, batteryCurrentId), 1, 20_000);
+            if (raw != null) root.put("batteryA", round1(batteryAmps(raw)));
+        }
+    }
+
+    static double batteryAmps(int raw) {
+        return (raw - 5000) / 10.0;
+    }
+
+    private static int featureId(java.util.regex.Pattern name, String group) {
+        java.util.Map<String, Integer> ids = BydSdkProbe.featureIds(name, "", group);
+        return ids.isEmpty() ? 0 : ids.values().iterator().next();
+    }
+
+    /**
+     * Doors, bonnet and boot are read with the speed, once a second: the 3D car on the home screen
+     * opens them as the real ones open. merge() files them under "body" with the slower body values.
+     */
+    private void readDoors(JSONObject root) throws JSONException {
+        BydSdk.Device bodywork = sdk.device(BydSdkProbe.BODYWORK, BydSdkProbe.BODYWORK_GET);
+        List<String> openDoors = new ArrayList<>();
+        JSONObject doorParts = new JSONObject();
+        for (int i = 0; i < DOOR_NAMES.length; i++) {
+            Integer state = readInt(bodywork.call("getDoorState", int.class, i + 1), 0, 1);
+            if (state != null) {
+                // A part the car did not answer for is left out, so the 3D car keeps it as it was.
+                doorParts.put(DOOR_PARTS[i], state == 1);
+                if (state == 1) openDoors.add(DOOR_NAMES[i]);
+            }
+        }
+        if (doorParts.length() > 0) {
+            root.put(DOORS, new JSONObject()
+                    .put("doorsClosed", openDoors.isEmpty())
+                    .put("openDoors", new JSONArray(openDoors))
+                    .put("doorParts", doorParts));
         }
     }
 
@@ -224,25 +326,14 @@ final class BydVehicleStatus {
     private void readBody(JSONObject root) throws JSONException {
         BydSdk.Device bodywork = sdk.device(BydSdkProbe.BODYWORK, BydSdkProbe.BODYWORK_GET);
         JSONObject body = new JSONObject();
-        List<String> openDoors = new ArrayList<>();
-        boolean anyDoorRead = false;
-        for (int i = 0; i < DOOR_NAMES.length; i++) {
-            Integer state = readInt(bodywork.call("getDoorState", int.class, i + 1), 0, 1);
-            if (state != null) {
-                anyDoorRead = true;
-                if (state == 1) openDoors.add(DOOR_NAMES[i]);
-            }
-        }
-        if (anyDoorRead) {
-            body.put("doorsClosed", openDoors.isEmpty());
-            body.put("openDoors", new JSONArray(openDoors));
-        }
-
         int maxWindowPct = -1;
         int openWindowCount = 0;
+        JSONObject windows = new JSONObject();
         for (int i = 1; i <= 4; i++) {
             Integer pct = readInt(bodywork.call("getWindowOpenPercent", int.class, i), 0, 100);
             if (pct != null) {
+                // Order as for the doors and tyres; a closed window reads a few percent.
+                windows.put(TYRE_KEYS[i - 1], pct > WINDOW_CLOSED_OFFSET_PCT ? pct : 0);
                 if (pct > maxWindowPct) maxWindowPct = pct;
                 if (pct > WINDOW_CLOSED_OFFSET_PCT) openWindowCount++;
             }
@@ -251,6 +342,7 @@ final class BydVehicleStatus {
             body.put("windowsClosed", openWindowCount == 0);
             body.put("openWindowCount", openWindowCount);
             body.put("maxWindowPct", maxWindowPct);
+            body.put("windows", windows);
         }
 
         Integer sunroof = readInt(bodywork.call("getSunroofPosition"), 1, 6);
@@ -263,8 +355,33 @@ final class BydVehicleStatus {
             body.put("powerLevel", powerLevel);
         }
 
+        BydSdk.Reply mode = sdk.device(BydSdkProbe.ENERGY, BydSdkProbe.ENERGY_GET).call("getEnergyMode");
+        Integer energyMode = readInt(mode, 0, 50);
+        if (energyMode != null) {
+            body.put("energyMode", energyMode);
+            String name = constantName(BydSdkProbe.ENERGY, "ENERGY_MODE_", energyMode);
+            if (name != null) body.put("energyModeName", name);
+        }
+
         if (body.length() > 0) {
             root.put("body", body);
+        }
+    }
+
+    /** What the car's own SDK calls this number, for example "EV" for ENERGY_MODE_EV; null when it has no name. */
+    static String constantName(String className, String prefix, int value) {
+        try {
+            String found = null;
+            for (java.lang.reflect.Field field : Class.forName(className).getFields()) {
+                if (!field.getName().startsWith(prefix) || field.getType() != int.class
+                        || !java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
+                if (field.getInt(null) != value) continue;
+                if (found != null) return null; // two names for one number: do not guess
+                found = field.getName().substring(prefix.length());
+            }
+            return found;
+        } catch (ReflectiveOperationException | LinkageError missing) {
+            return null;
         }
     }
 

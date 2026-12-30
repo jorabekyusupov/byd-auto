@@ -115,4 +115,24 @@ public class PollPlanTest {
         for (BydVehicleStatus.Part part : BydVehicleStatus.Part.values()) parts.putIfAbsent(part, new JSONObject());
         assertEquals("unavailable", new JSONObject(BydVehicleStatus.merge(parts)).getString("status"));
     }
+
+    @Test
+    public void doorsReadWithMotionJoinTheBodyValues() throws Exception {
+        Map<BydVehicleStatus.Part, JSONObject> parts = new EnumMap<>(BydVehicleStatus.Part.class);
+        JSONObject slowBody = new JSONObject().put("sunroofOpen", false);
+        parts.put(BydVehicleStatus.Part.BODY, new JSONObject().put("body", slowBody));
+        parts.put(BydVehicleStatus.Part.MOTION, new JSONObject().put("speedKmh", 0).put("doors", new JSONObject()
+                .put("doorsClosed", false).put("doorParts", new JSONObject().put("bonnet", true))));
+        JSONObject body = new JSONObject(BydVehicleStatus.merge(parts)).getJSONObject("body");
+        assertFalse(body.getBoolean("sunroofOpen"));
+        assertFalse(body.getBoolean("doorsClosed"));
+        assertTrue(body.getJSONObject("doorParts").getBoolean("bonnet"));
+        assertFalse(new JSONObject(BydVehicleStatus.merge(parts)).has("doors"));
+
+        // When the doors stop answering they must not stay open in the next snapshot.
+        parts.put(BydVehicleStatus.Part.MOTION, new JSONObject().put("speedKmh", 0));
+        body = new JSONObject(BydVehicleStatus.merge(parts)).getJSONObject("body");
+        assertFalse(body.has("doorsClosed"));
+        assertFalse(slowBody.has("doorsClosed"));
+    }
 }

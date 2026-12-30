@@ -44,11 +44,11 @@ Yuqori panelda **ODO**, **Trip 1** va **Trip 2** km da chiqadi. Ular mos ravishd
 
 # Musiqa
 
-Egasi Yandex Music BYD’ning o‘zida o‘rnatilganini va ishlayotganini tasdiqladi. Bu Launcher’dagi **Musiqa** kartasining asosiy pleyeri. Kartani bosish va «Musiqani och» buyrug‘i o‘rnatilgan Yandex Music ilovasini ochadi.
-
-Qurilmada Yandex Music’ning media sessiyasiga kirish ishlasa, kartada trek nomi, ijrochi, pauza/davom va oldingi/keyingi trek chiqadi. Sessiya holatidan qat’i nazar, ilovani kartadan ochish mumkinligi alohida sinovdan o‘tadi. [Media integratsiyasi](../integrations/audio-and-navigation.md).
+2026-12-26 dan musiqa telefondan DiAuto (Android Auto) orqali eshitiladi. Launcher Yandex Music’ni ochmaydi va ishga tushirmaydi. Bosh ekranda 3D model o‘ng tomonida ixcham ijro bloki bor: manba, qo‘shiq nomi, ijrochi, oldingi/pauza/keyingi. U `MediaSession` orqali istalgan faol pleyerni o‘qiydi (DiAuto, BYD radio va Bluetooth) va hech narsa chalinmasa yashirinadi. DiAuto qo‘shiq nomini faqat o‘zining «AA now playing on media session» sozlamasi yoqilganda beradi. [Media integratsiyasi](../integrations/audio-and-navigation.md).
 
 # Xarita
+
+**2026-12-26 dan (0.5.0):** egasi qaroriga ko‘ra bosh ekranda xarita yo‘q, navigatsiya DiAuto orqali. Xarita o‘rnida avtomobilning 3D modeli turadi; quyidagi matn avvalgi variantlar tarixi. [O‘zgarishlar](../log.md)
 
 Egasi xarita uchun Yandex Navigator yoki Yandex Maps tanladi va Yandex xarita ilovasi BYD’da o‘rnatilganini aytdi. Prototipdagi standart **Yandex Navigator**, sozlamada Yandex Maps muqobili bor. DiLink integratsiyasida Xarita tugmasi va «Xaritani och» buyrug‘i tanlangan ilovani ochishi kerak. Brauzer xaritasi mahalliy tasvir va namuna marshrutdan foydalanadi.[^c]
 

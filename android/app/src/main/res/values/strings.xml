@@ -7,10 +7,6 @@
     <string name="diauto_unavailable">DiAuto o‘rnatilmagan yoki o‘chirilgan. DiAuto’ni yoqing va Android Auto’ni qayta bosing.</string>
     <string name="diauto_failed">DiAuto’ni ochib bo‘lmadi. DiAuto’ni BYD ilovalari ro‘yxatidan tekshiring.</string>
     <string name="home_failed">BYD bosh ekranini ochib bo‘lmadi. Tizimning Home tugmasidan foydalaning.</string>
-    <string name="music_unavailable">Yandex Music o‘rnatilmagan. Uni DiLink’ga o‘rnating yoki faol media ilovani ishga tushiring.</string>
-    <string name="music_failed">Musiqa ilovasini ochib bo‘lmadi.</string>
-    <string name="music_background_failed">Yandex Music fonda ijroni boshlamadi. Uni bir marta ochib, ijroni o‘zi boshlang.</string>
-    <string name="music_background_unverified">Ijro buyrug‘i yuborildi, lekin tekshirib bo‘lmadi. Sozlamalarda «Musiqa metama’lumotlari» ruxsatini yoqing.</string>
     <string name="map_unavailable">Yandex Navigator yoki Yandex Maps o‘rnatilmagan.</string>
     <string name="map_failed">Xarita ilovasini ochib bo‘lmadi.</string>
     <string name="app_launch_failed">Tanlangan ilovani ochib bo‘lmadi.</string>
@@ -90,14 +86,6 @@ O‘rtacha daraja: %3$s dB
     <string name="adb_probe_header">Kengaytirilgan BYD SDK auditi (1-bosqich · read-only)</string>
     <string name="adb_probe_setters">Topilgan setter metodlari (chaqirilmadi)</string>
     <string name="adb_probe_setters_none">Bu qurilmada BYD SDK setter klasslari topilmadi.</string>
-    <string name="map_import_title">Xaritani fleshkadan import qilish</string>
-    <string name="map_import_searching">USB disklardan xarita qidirilmoqda…</string>
-    <string name="map_import_none">USB diskda xarita fayli topilmadi. offline-light….mbtiles va offline-dark….mbtiles fayllarini diskning yuqori papkasiga yoki maps papkasiga qo‘ying.</string>
-    <string name="map_import_light">Kunduzgi xarita · %1$s · %2$d MB\n%3$s</string>
-    <string name="map_import_dark">Tungi xarita · %1$s · %2$d MB\n%3$s</string>
-    <string name="map_import_undated">sanasi noma’lum</string>
-    <string name="map_import_confirm">O‘rnatilgan xarita shu fayllar bilan almashtiriladi. Ko‘chirish tugaguncha fleshkani chiqarmang.</string>
-    <string name="map_import_start">Import qilish</string>
     <string name="adb_save">Faylga saqlash…</string>
     <string name="report_where">Hisobot qayerga saqlansin?</string>
     <string name="report_disk">USB disk: %1$s</string>
@@ -109,4 +97,12 @@ O‘rtacha daraja: %3$s dB
     <string name="report_saved_app_folder">Diskning yuqori papkasiga yozib bo‘lmadi. Fayl shu yerda: %1$s</string>
     <string name="report_failed">Saqlab bo‘lmadi. Boshqa joyni tanlang.</string>
     <string name="adb_saved_file">Faylga saqlandi: %1$s</string>
+    <string name="overlay_home">Bosh ekran</string>
+    <string name="overlay_close">Panelni yopish</string>
+    <string name="overlay_kmh">km/soat</string>
+    <string name="overlay_no_screen">Bu qurilmada «Boshqa ilovalar ustidan ko‘rsatish» ruxsati sahifasi topilmadi.</string>
+    <string name="permission_granted">Ruxsat berildi.</string>
+    <string name="permission_already">Ruxsat allaqachon berilgan.</string>
+    <string name="autostart_channel">Mashina yonishini kutish</string>
+    <string name="autostart_title">Mashina yonganda launcher ochiladi</string>
 </resources>

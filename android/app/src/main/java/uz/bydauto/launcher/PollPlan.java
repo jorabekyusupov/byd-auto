@@ -11,6 +11,7 @@ import java.util.Map;
 final class PollPlan {
     /** In the order they are first read after the launcher opens. */
     enum Group {
+        // MOTION also reads the doors, so the 3D car on the home screen opens them as the real ones open.
         MOTION(1_000), BATTERY(5_000), CLIMATE(3_000), BODY(3_000), CHARGE(5_000),
         // The web page shows telemetry older than 30 s as outdated, so this group stays below that.
         MILEAGE(20_000), COMFORT(30_000),

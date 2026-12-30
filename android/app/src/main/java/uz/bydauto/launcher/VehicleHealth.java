@@ -89,7 +89,7 @@ final class VehicleHealth {
                          VehicleDetail.Values detail) {
         List<Section> sections = new ArrayList<>(List.of(battery(status, telemetry, history, detail),
                 auxiliary(status, history), tyres(status, history), service(telemetry), body(status)));
-        for (Section section : List.of(motor(detail), faults(detail))) {
+        for (Section section : List.of(motor(detail), faults(detail), live(detail))) {
             if (!section.unconfirmed.isEmpty() || !section.notes.isEmpty()) sections.add(section);
         }
         sections.add(access(status, telemetry, access));
@@ -189,6 +189,84 @@ final class VehicleHealth {
         double hottest = Double.isNaN(motor) ? inverter : Double.isNaN(inverter) ? motor : Math.max(motor, inverter);
         if (Double.isFinite(hottest)) section.value = number(hottest, 0) + " °C";
         return section;
+    }
+
+    /** As the car reports them. None is judged: each was seen once and its scale is not confirmed. */
+    private static Section live(VehicleDetail.Values detail) {
+        Section section = new Section("signals", "Jonli signallar");
+        if (!detail.live().isEmpty()) section.value = detail.live().size() + " ta signal";
+        detail.live().forEach((name, value) -> {
+            String known = decodedLive(name, value);
+            if (known != null) section.notes.add(known);
+            else section.unconfirmed.add(name + ": " + value);
+        });
+        return section;
+    }
+
+    /**
+     * The codes checked on the car on 2026-12-27 with two reports, one with the doors locked, the
+     * belts on, the night lights on and AVH on, one with all of them off, and on 2026-12-28 with two
+     * reports taken while driving (brake released reads state 2 and depth 0, the parking brake 0, an
+     * occupied front passenger seat 1). Null for anything else.
+     */
+    static String decodedLive(String name, String value) {
+        String[] parts = value.split(", ");
+        if (name.startsWith("Eshik qulflari") && parts.length >= 4) {
+            int locked = 0;
+            for (int i = 0; i < 4; i++) {
+                if (parts[i].equals("2")) locked++;
+                else if (!parts[i].equals("1")) return null;
+            }
+            // The fifth lock read 2 in both states; what it belongs to is not known.
+            return locked == 4 ? "Eshiklar qulflangan" : locked == 0 ? "Eshiklar qulflanmagan"
+                    : "Eshiklar: " + locked + " tasi qulflangan";
+        }
+        if (name.startsWith("Xavfsizlik kamarlari") && parts.length >= 2) {
+            String[] seats = {"haydovchi", "yo‘lovchi"};
+            List<String> worn = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                if (parts[i].equals("1")) worn.add(seats[i]);
+                else if (!parts[i].equals("0")) return null;
+            }
+            return worn.isEmpty() ? "Kamarlar taqilmagan" : "Kamar taqilgan: " + String.join(", ", worn);
+        }
+        // Seen with the ordinary night lights on: the first two read 1. Which lamp each is stays open.
+        // The order is the SDK's own table, as two other projects use it; with them the car reads
+        // 1 on the first two.
+        if (name.startsWith("Chiroqlar") && parts.length >= 2 && value.matches("[01](, [01])*")) {
+            String[] lamps = {"gabarit", "yaqin", "uzoq", "chap burilish", "o‘ng burilish",
+                    "old tuman", "orqa tuman", "oyoq yoritgichi"};
+            List<String> lit = new ArrayList<>();
+            for (int i = 0; i < parts.length && i < lamps.length; i++) if (parts[i].equals("1")) lit.add(lamps[i]);
+            return lit.isEmpty() ? "Chiroqlar o‘chiq" : "Chiroqlar: " + String.join(", ", lit);
+        }
+        if (name.equals("Tormoz pedali holati")) {
+            if (value.equals("1")) return "Tormoz bosilgan";
+            if (value.equals("2")) return "Tormoz qo‘yib yuborilgan";
+        }
+        if (name.equals("To‘xtash tormozi")) {
+            if (value.equals("1")) return "To‘xtash tormozi yoqilgan";
+            if (value.equals("0")) return "To‘xtash tormozi o‘chiq";
+        }
+        if (name.equals("Old yo‘lovchi o‘rindig‘i")) {
+            if (value.equals("1")) return "Old yo‘lovchi o‘rindig‘i band";
+            if (value.equals("0")) return "Old yo‘lovchi o‘rindig‘i bo‘sh";
+        }
+        if (value.matches("-?\\d+(\\.\\d+)?")) {
+            if (name.equals("Gaz pedali") || name.equals("Tormoz pedali")) return name + ": " + value + " %";
+            if (name.equals("Motor quvvati")) return name + ": " + value + " kW";
+            if (name.startsWith("Batareya toki")) {
+                double raw = Double.parseDouble(value);
+                if (raw >= 1 && raw <= 20_000) {
+                    return "Batareya toki: " + number(BydVehicleStatus.batteryAmps((int) raw), 1) + " A";
+                }
+            }
+        }
+        if (name.startsWith("Avtomatik ushlab turish")) {
+            if (value.equals("1")) return "AVH yoqilgan";
+            if (value.equals("0")) return "AVH o‘chiq";
+        }
+        return null;
     }
 
     /** Raw signals only: until compared with the dashboard, no number here is called good or bad. */
@@ -346,11 +424,29 @@ final class VehicleHealth {
         }
         // An open window is a choice, not a fault, so it does not change the assessment.
         if (body.has("windowsClosed")) {
-            section.notes.add(body.optBoolean("windowsClosed") ? "Oynalar yopiq"
-                    : "Ochiq oynalar: " + body.optInt("openWindowCount"));
+            section.notes.add(body.optBoolean("windowsClosed") ? "Oynalar yopiq" : openWindows(body));
+        }
+        if (body.has("energyMode")) {
+            String name = body.optString("energyModeName", "");
+            // The SDK's name for the code is not trusted: this pure EV reports the one called HEV.
+            section.unconfirmed.add("Quvvat rejimi: kod " + body.optInt("energyMode")
+                    + (name.isEmpty() ? "" : " (SDK nomi: " + name + ")"));
         }
         if (body.has("sunroofOpen")) section.notes.add(body.optBoolean("sunroofOpen") ? "Lyuk ochiq" : "Lyuk yopiq");
         return section;
+    }
+
+    private static String openWindows(JSONObject body) {
+        JSONObject windows = body.optJSONObject("windows");
+        List<String> open = new ArrayList<>();
+        String[] keys = {"fl", "fr", "rl", "rr"};
+        String[] names = {"old chap", "old o‘ng", "orqa chap", "orqa o‘ng"};
+        for (int i = 0; windows != null && i < keys.length; i++) {
+            int pct = windows.optInt(keys[i], 0);
+            if (pct > 0) open.add(names[i] + " " + pct + "%");
+        }
+        return open.isEmpty() ? "Ochiq oynalar: " + body.optInt("openWindowCount")
+                : "Ochiq oynalar: " + String.join(", ", open);
     }
 
     private static Section access(JSONObject status, Map<String, Double> telemetry, Access access) {
